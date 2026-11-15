@@ -161,12 +161,14 @@ func CreateLogs(ctx context.Context, config Config, first *PendingLogEntry) erro
 	}
 	// Nothing else can be using these new logs, so the leaf can go straight
 	// into the first pool.
-	ls.currentPool.pendingLeaves = append(ls.currentPool.pendingLeaves, first)
+	p := ls.currentPool
+	p.pendingLeaves = append(p.pendingLeaves, first)
 	if err := ls.sequence(ctx); err != nil {
 		return fmt.Errorf("couldn't sequence first entry: %w", err)
 	}
-	if ls.currentPool.err != nil {
-		return fmt.Errorf("couldn't sequence first entry: %w", ls.currentPool.err)
+	// sequence replaces currentPool, and only returns fatal errors.
+	if p.err != nil {
+		return fmt.Errorf("couldn't sequence first entry: %w", p.err)
 	}
 	return nil
 }

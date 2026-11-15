@@ -906,6 +906,25 @@ func TestCreateLogsWithFirstEntry(t *testing.T) {
 	})
 }
 
+// TestCreateLogsFirstEntryFailure verifies that CreateLogs reports a non-fatal
+// sequencing failure of the first entry, which leaves the logs empty.
+func TestCreateLogsFirstEntryFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		config.Backend.(*MemoryBackend).UploadCallback = failUpload("staging/", false)
+		first := &lockstep.PendingLogEntry{IssuanceLeaf: []byte("first"), EvidenceLeaf: []byte("evidence")}
+		if err := lockstep.CreateLogs(t.Context(), config.build(), first); err == nil {
+			t.Error("CreateLogs succeeded without sequencing the first entry")
+		}
+
+		_, size, err := lockstep.LoadLogs(t.Context(), config.build())
+		fatalIfErr(t, err)
+		if size != 0 {
+			t.Errorf("LoadLogs returned size %d, want 0", size)
+		}
+	})
+}
+
 func TestCreateLogs(t *testing.T) {
 	ctx := context.Background()
 	tl := NewEmptyTestLogs(t)
