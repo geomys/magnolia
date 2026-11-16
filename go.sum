@@ -7,8 +7,8 @@ github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XL
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
-github.com/filippo-agent/zlint/v3 v3.7.4-0.20261108135946-58b07675ef88 h1:dz6t5wv7JnT/UU0HkNVnPjjZ8bkAhkGYBj1NOTZMNWo=
-github.com/filippo-agent/zlint/v3 v3.7.4-0.20261108135946-58b07675ef88/go.mod h1:1v1NpfshzmXQWJUlAgQNShev3sFP+ajoP4sqT3t3Wx8=
+github.com/filippo-agent/zlint/v3 v3.7.4-0.20261117091950-39dd52e4d5dc h1:3TozUQARzla3XtsdPXXauuTxO7g98lt46kmP3ccPqx0=
+github.com/filippo-agent/zlint/v3 v3.7.4-0.20261117091950-39dd52e4d5dc/go.mod h1:1v1NpfshzmXQWJUlAgQNShev3sFP+ajoP4sqT3t3Wx8=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

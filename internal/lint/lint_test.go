@@ -199,7 +199,8 @@ func TestStandalone(t *testing.T) {
 	mirror := newTestCosigner(t, "66252.0")
 	ca := newTestCosigner(t, "66252.1")
 	other := newTestCosigner(t, "66252.2")
-	l, err := Standalone([]Cosigner{mirror.Cosigner, ca.Cosigner})
+	mirror2 := newTestCosigner(t, "66252.3")
+	l, err := Standalone([]Cosigner{ca.Cosigner}, []Cosigner{mirror.Cosigner, mirror2.Cosigner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,20 +216,50 @@ func TestStandalone(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Run("missing cosigner", func(t *testing.T) {
+	t.Run("other mirror", func(t *testing.T) {
+		if err := l.Lint(standaloneCert(t, tbs, ca, mirror2)); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("both mirrors", func(t *testing.T) {
+		if err := l.Lint(standaloneCert(t, tbs, mirror, ca, mirror2)); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("missing CA cosigner", func(t *testing.T) {
+		// The CA cosigner has a lint of its own.
+		names := failedLints(t, l.Lint(standaloneCert(t, tbs, mirror)))
+		if want := []string{"e_mtc_proof_verifies", "w_mtc_ca_cosignature_missing"}; !slices.Equal(names, want) {
+			t.Errorf("failed lints = %v, want %v", names, want)
+		}
+	})
+	t.Run("no mirror", func(t *testing.T) {
 		names := failedLints(t, l.Lint(standaloneCert(t, tbs, ca)))
 		if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
 			t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
 		}
-	})
-	t.Run("wrong key", func(t *testing.T) {
-		forged := ca
-		forged.signer = other.signer
-		names := failedLints(t, l.Lint(standaloneCert(t, tbs, mirror, forged)))
-		if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
-			t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
+		noMirrors, err := Standalone([]Cosigner{ca.Cosigner}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := noMirrors.Lint(standaloneCert(t, tbs, ca)); err != nil {
+			t.Error(err)
 		}
 	})
+	for _, forged := range []testCosigner{ca, mirror, mirror2} {
+		t.Run("wrong key for "+forged.ID.String(), func(t *testing.T) {
+			cosigners := []testCosigner{mirror, ca, mirror2}
+			for i := range cosigners {
+				if cosigners[i].ID == forged.ID {
+					cosigners[i].signer = other.signer
+				}
+			}
+			names := failedLints(t, l.Lint(standaloneCert(t, tbs, cosigners...)))
+			if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
+				t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
+			}
+		})
+	}
 	t.Run("TBSCertificate", func(t *testing.T) {
 		if err := l.Lint(tbs); err == nil {
 			t.Error("linted a TBSCertificate as a Certificate")

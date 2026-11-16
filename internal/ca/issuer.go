@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmeerrors"
 	"geomys.org/magnolia/internal/lint"
 	"geomys.org/magnolia/internal/lockstep"
@@ -35,7 +36,6 @@ type Issuer struct {
 	readPrefix *url.URL
 	period     time.Duration
 	caID       mtc.TrustAnchorID
-	cosigners  []mtc.TrustAnchorID // in the order of the issuance log verifiers
 	preLint    *lint.Linter
 	postLint   *lint.Linter
 }
@@ -59,8 +59,9 @@ type IssuerConfig struct {
 	// The issuance log origin must be the representation of log 1 of the CA,
 	// such as "oid/1.3.6.1.4.1.66252.1.0.1".
 	//
-	// The issuance log verifiers must be the ML-DSA cosigners, including the CA
-	// cosigner (with a name such as "oid/1.3.6.1.4.1.66252.1").
+	// The issuance log verifiers and cosigner mirrors must be ML-DSA
+	// cosigners. The verifiers must include the CA cosigner (with a name
+	// such as "oid/1.3.6.1.4.1.66252.1").
 	Logs lockstep.Config
 
 	// SequencingPeriod is how often [Issuer.RunSequencer] sequences the logs.
@@ -96,35 +97,47 @@ func newIssuer(c *IssuerConfig) (*Issuer, error) {
 	if c.Logs.SubtreesSigned != nil {
 		return nil, errors.New("Logs.SubtreesSigned must be nil, it's set by the Issuer")
 	}
-	var cosigners []mtc.TrustAnchorID
-	var lintCosigners []lint.Cosigner
-	for _, v := range c.Logs.IssuanceVerifiers {
-		name, ok := strings.CutPrefix(v.Name(), oidPrefix)
-		if !ok {
-			return nil, fmt.Errorf("issuance log verifier %q is not named after a trust anchor ID", v.Name())
-		}
-		id, err := mtc.ParseTrustAnchorID(name)
+	seen := make(map[mtc.TrustAnchorID]bool)
+	lintCosigner := func(v *torchwood.CosignatureVerifier, kind string) (lint.Cosigner, error) {
+		id, err := cosignerID(v.Name())
 		if err != nil {
-			return nil, fmt.Errorf("issuance log verifier %q: %w", v.Name(), err)
+			return lint.Cosigner{}, fmt.Errorf("%s %q: %w", kind, v.Name(), err)
 		}
-		if slices.Contains(cosigners, id) {
-			return nil, fmt.Errorf("duplicate issuance log verifier %q", v.Name())
+		if seen[id] {
+			return lint.Cosigner{}, fmt.Errorf("duplicate %s %q", kind, v.Name())
 		}
+		seen[id] = true
 		key, ok := v.PublicKey().(*mldsa.PublicKey)
 		if !ok {
-			return nil, fmt.Errorf("issuance log verifier %q is not an ML-DSA cosigner", v.Name())
+			return lint.Cosigner{}, fmt.Errorf("%s %q is not an ML-DSA cosigner", kind, v.Name())
 		}
-		cosigners = append(cosigners, id)
-		lintCosigners = append(lintCosigners, lint.Cosigner{ID: id, Key: key})
+		return lint.Cosigner{ID: id, Key: key}, nil
 	}
-	if !slices.Contains(cosigners, caID) {
+	var lintCAs, lintMirrors []lint.Cosigner
+	for _, v := range c.Logs.IssuanceVerifiers {
+		cs, err := lintCosigner(v, "issuance log verifier")
+		if err != nil {
+			return nil, err
+		}
+		lintCAs = append(lintCAs, cs)
+	}
+	for _, m := range c.Logs.CosignerMirrors {
+		cs, err := lintCosigner(m.Client().Verifier(), "cosigner mirror")
+		if err != nil {
+			return nil, err
+		}
+		lintMirrors = append(lintMirrors, cs)
+	}
+	if !slices.ContainsFunc(c.Logs.IssuanceVerifiers, func(v *torchwood.CosignatureVerifier) bool {
+		return v.Name() == oidPrefix+caID.String()
+	}) {
 		return nil, fmt.Errorf("issuance log verifiers must include the CA cosigner %q", oidPrefix+caID.String())
 	}
 	preLint, err := lint.PreIssuance()
 	if err != nil {
 		return nil, err
 	}
-	postLint, err := lint.Standalone(lintCosigners)
+	postLint, err := lint.Standalone(lintCAs, lintMirrors)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +147,6 @@ func newIssuer(c *IssuerConfig) (*Issuer, error) {
 		readPrefix: readPrefix,
 		period:     c.SequencingPeriod,
 		caID:       caID,
-		cosigners:  cosigners,
 		preLint:    preLint,
 		postLint:   postLint,
 	}, nil
@@ -221,11 +233,15 @@ func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []s
 	if err := mtc.SetSerial(tbs, se.Index); err != nil {
 		return 0, acmeerrors.Internal("couldn't set serial number: %w", err)
 	}
+	cosignatures, err := iss.cosignatures(se.Subtree)
+	if err != nil {
+		return 0, acmeerrors.Internal("couldn't assemble certificate: %w", err)
+	}
 	proof := &mtc.Proof{
 		Start:          se.Subtree.Start,
 		End:            se.Subtree.End,
 		InclusionProof: se.Proof,
-		Cosignatures:   iss.cosignatures(se.Subtree),
+		Cosignatures:   cosignatures,
 	}
 	proofBytes, err := proof.Bytes()
 	if err != nil {
@@ -257,16 +273,30 @@ func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []s
 	return se.Index, nil
 }
 
+// cosignerID converts a name like "oid/1.3.6.1.4.1.66252.1" to a TAID.
+func cosignerID(name string) (mtc.TrustAnchorID, error) {
+	id, ok := strings.CutPrefix(name, oidPrefix)
+	if !ok {
+		return mtc.TrustAnchorID{}, errors.New("not named after a trust anchor ID")
+	}
+	return mtc.ParseTrustAnchorID(id)
+}
+
 // cosignatures returns the cosignatures of a subtree, ordered by cosigner ID.
-func (iss *Issuer) cosignatures(st *lockstep.SignedSubtree) []mtc.Cosignature {
+func (iss *Issuer) cosignatures(st *lockstep.SignedSubtree) ([]mtc.Cosignature, error) {
 	var cs []mtc.Cosignature
-	for i, sig := range st.Signatures {
-		cs = append(cs, mtc.Cosignature{CosignerID: iss.cosigners[i], Signature: sig.Signature})
+	for _, sig := range st.Signatures {
+		id, err := cosignerID(sig.Cosigner)
+		if err != nil {
+			return nil, fmt.Errorf("subtree [%d, %d) is cosigned by %q: %w",
+				st.Start, st.End, sig.Cosigner, err)
+		}
+		cs = append(cs, mtc.Cosignature{CosignerID: id, Signature: sig.Signature})
 	}
 	slices.SortFunc(cs, func(a, b mtc.Cosignature) int {
 		return mtc.CompareCosignerIDs(a.CosignerID, b.CosignerID)
 	})
-	return cs
+	return cs, nil
 }
 
 // Certificates are stored in the issuer backend, under certs/ and subtrees/
@@ -323,7 +353,11 @@ func indexPath(n int64) string {
 // It writes the subtrees files with the standalone cosignatures.
 func (iss *Issuer) subtreesSigned(ctx context.Context, subtrees []*lockstep.SignedSubtree) error {
 	for _, st := range subtrees {
-		b, err := mtc.SignaturesBytes(iss.cosignatures(st))
+		cosignatures, err := iss.cosignatures(st)
+		if err != nil {
+			return err
+		}
+		b, err := mtc.SignaturesBytes(cosignatures)
 		if err != nil {
 			return fmt.Errorf("encoding cosignatures of [%d, %d): %w", st.Start, st.End, err)
 		}

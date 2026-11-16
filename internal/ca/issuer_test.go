@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +22,10 @@ import (
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/mtc"
+	"geomys.org/magnolia/internal/tlogmirror"
+	"geomys.org/magnolia/internal/tlogmirror/mirrortest"
 	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/mod/sumdb/note"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -56,6 +60,7 @@ func startTestIssuer(t testing.TB, config ca.IssuerConfig) *ca.Issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	syncTestMirrors(t, config)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
 	go func() { done <- iss.RunSequencer(ctx) }()
@@ -68,9 +73,59 @@ func startTestIssuer(t testing.TB, config ca.IssuerConfig) *ca.Issuer {
 	return iss
 }
 
+// testMirrors maps the cosigner mirrors of test issuers to the fake mirrors
+// behind them.
+var testMirrors sync.Map // *lockstep.Mirror -> *mirrortest.Mirror
+
+// newTestMirror returns a cosigner mirror backed by a fake mirror, which
+// accepts the issuance log of the test issuers signed by keys. If the test
+// uses a synctest bubble, it must be called inside it.
+func newTestMirror(t testing.TB, name string, keys ...*torchwood.CosignatureVerifier) *lockstep.Mirror {
+	t.Helper()
+	fake := mirrortest.New(t, name)
+	var verifiers []note.Verifier
+	for _, k := range keys {
+		verifiers = append(verifiers, k)
+	}
+	fake.AddLog(testIssuanceOrigin, verifiers...)
+	m := lockstep.NewMirror(fake.Client())
+	testMirrors.Store(m, fake)
+	return m
+}
+
+// fakeMirror returns the fake mirror behind a mirror from newTestMirror.
+func fakeMirror(t testing.TB, m *lockstep.Mirror) *mirrortest.Mirror {
+	t.Helper()
+	fake, ok := testMirrors.Load(m)
+	if !ok {
+		t.Fatal("not a mirror from newTestMirror")
+	}
+	return fake.(*mirrortest.Mirror)
+}
+
+// syncTestMirrors stands in for whatever brings mirrors up to date: it
+// uploads the issuance log to the mirrors the issuer is not submitting to,
+// up to the checkpoint committed to the signer, and tells the issuer.
+func syncTestMirrors(t testing.TB, config ca.IssuerConfig) {
+	t.Helper()
+	checkpoint, _, err := config.Logs.Signer.Checkpoints(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiles := mirrortest.Tiles(func(ctx context.Context, path string) ([]byte, error) {
+		return config.Logs.Backend.Fetch(ctx, "issuance/"+path)
+	})
+	for _, m := range config.Logs.CosignerMirrors {
+		if _, behind := m.Behind(); !behind {
+			continue
+		}
+		m.Synced(fakeMirror(t, m).Sync(t, checkpoint, tiles))
+	}
+}
+
 // newTestIssuerConfig returns the configuration of an issuer with a new
-// backend and signer, cosigned by the CA and by a stand-in for the mirror.
-// The logs are not created.
+// backend and signer, cosigned by the CA and by a fake mirror. The logs are
+// not created.
 func newTestIssuerConfig(t testing.TB) ca.IssuerConfig {
 	t.Helper()
 	return newTestIssuerConfigIn(t, t.TempDir())
@@ -101,7 +156,6 @@ func newTestIssuerConfigIn(t testing.TB, dir string) ca.IssuerConfig {
 
 	issuanceSigners := []*torchwood.CosignatureSigner{
 		newTestSigner(t, "oid/1.3.6.1.4.1."+testCAID),
-		newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.0"),
 	}
 	evidenceSigners := []*torchwood.CosignatureSigner{
 		newTestSigner(t, testEvidenceOrigin),
@@ -125,6 +179,9 @@ func newTestIssuerConfigIn(t testing.TB, dir string) ca.IssuerConfig {
 	}
 	for _, s := range evidenceSigners {
 		logs.EvidenceVerifiers = append(logs.EvidenceVerifiers, s.Verifier())
+	}
+	logs.CosignerMirrors = []*lockstep.Mirror{
+		newTestMirror(t, "oid/1.3.6.1.4.1.66252.99999.0", logs.IssuanceVerifiers...),
 	}
 	return ca.IssuerConfig{CAID: testCAID, ReadPrefix: testReadPrefix, Logs: logs, SequencingPeriod: testSequencingPeriod}
 }
@@ -175,6 +232,37 @@ func TestIssuerConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.Logs.IssuanceVerifiers = append(c.Logs.IssuanceVerifiers, s.Verifier())
+		}, "not an ML-DSA cosigner"},
+		{"CA cosigner as a mirror", func(c *ca.IssuerConfig) {
+			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors,
+				newTestMirror(t, c.Logs.IssuanceVerifiers[0].Name()))
+			c.Logs.IssuanceVerifiers = append(c.Logs.IssuanceVerifiers[1:],
+				newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.3").Verifier())
+		}, "CA cosigner"},
+		{"mirror with the name of a verifier", func(c *ca.IssuerConfig) {
+			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors,
+				newTestMirror(t, c.Logs.IssuanceVerifiers[0].Name()))
+		}, "duplicate"},
+		{"duplicate mirror", func(c *ca.IssuerConfig) {
+			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, c.Logs.CosignerMirrors[0])
+		}, "duplicate"},
+		{"mirror not named after a trust anchor ID", func(c *ca.IssuerConfig) {
+			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, newTestMirror(t, "example.com/mirror"))
+		}, "not named after a trust anchor ID"},
+		{"Ed25519 mirror", func(c *ca.IssuerConfig) {
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := torchwood.NewCosignatureSigner("oid/1.3.6.1.4.1.66252.99999.3", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := tlogmirror.NewClient("https://mirror.example", s.Verifier(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, lockstep.NewMirror(client))
 		}, "not an ML-DSA cosigner"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

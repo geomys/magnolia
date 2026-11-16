@@ -19,12 +19,14 @@ import (
 	"net/netip"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmetest"
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/lint"
@@ -574,6 +576,10 @@ func TestFinalizeFiles(t *testing.T) {
 			proof.Cosignatures = append(proof.Cosignatures, mtc.Cosignature{CosignerID: cosignerID, Signature: sig})
 		}
 
+		if ids := cosignerIDs(t, fetch("subtrees/000-4")); !slices.Equal(ids, []string{"66252.99999.0", testCAID}) {
+			t.Errorf("subtree is cosigned by %v, want the mirror and the CA", ids)
+		}
+
 		der, err := mtc.Certificate(tbs, mtcProof)
 		if err != nil {
 			t.Fatal(err)
@@ -608,15 +614,117 @@ func TestFinalizeFiles(t *testing.T) {
 	})
 }
 
-func lintCosigners(t testing.TB, logs lockstep.Config) []lint.Cosigner {
+// lintCosigners returns the cosigners of the certificates of an issuer: the
+// issuance log verifiers, and the mirrors.
+func lintCosigners(t testing.TB, logs lockstep.Config) (cas, mirrors []lint.Cosigner) {
 	t.Helper()
-	var cosigners []lint.Cosigner
-	for _, v := range logs.IssuanceVerifiers {
+	cosigner := func(v *torchwood.CosignatureVerifier) lint.Cosigner {
 		id, err := mtc.ParseTrustAnchorID(strings.TrimPrefix(v.Name(), "oid/1.3.6.1.4.1."))
 		if err != nil {
 			t.Fatal(err)
 		}
-		cosigners = append(cosigners, lint.Cosigner{ID: id, Key: v.PublicKey().(*mldsa.PublicKey)})
+		return lint.Cosigner{ID: id, Key: v.PublicKey().(*mldsa.PublicKey)}
 	}
-	return cosigners
+	for _, v := range logs.IssuanceVerifiers {
+		cas = append(cas, cosigner(v))
+	}
+	for _, m := range logs.CosignerMirrors {
+		mirrors = append(mirrors, cosigner(m.Client().Verifier()))
+	}
+	return cas, mirrors
+}
+
+// cosignerIDs returns the cosigner IDs of the cosignatures in a subtrees
+// file, in order.
+func cosignerIDs(t testing.TB, signatures []byte) []string {
+	t.Helper()
+	s := cryptobyte.String(signatures)
+	var sigs cryptobyte.String
+	if !s.ReadUint24LengthPrefixed(&sigs) || !s.Empty() {
+		t.Fatal("malformed signatures")
+	}
+	var ids []string
+	for !sigs.Empty() {
+		var id, sig cryptobyte.String
+		if !sigs.ReadUint8LengthPrefixed(&id) || !sigs.ReadUint16LengthPrefixed(&sig) {
+			t.Fatal("malformed cosignature")
+		}
+		cosignerID, err := mtc.NewTrustAnchorID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, cosignerID.String())
+	}
+	return ids
+}
+
+// TestFinalizeMirrors verifies that a certificate carries the cosignature of
+// the CA and of the mirror that cosigned its subtree, whichever that is.
+func TestFinalizeMirrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestIssuerConfig(t)
+		config.Logs.CosignerMirrors = append(config.Logs.CosignerMirrors,
+			newTestMirror(t, "oid/1.3.6.1.4.1.66252.99999.2", config.Logs.IssuanceVerifiers...))
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+		linter, err := lint.Standalone(lintCosigners(t, config.Logs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetch := func(key string) []byte {
+			t.Helper()
+			b, err := config.Logs.Backend.Fetch(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+
+		for i, tt := range []struct {
+			down *lockstep.Mirror
+			want []string
+		}{
+			{config.Logs.CosignerMirrors[0], []string{testCAID, "66252.99999.2"}},
+			{config.Logs.CosignerMirrors[1], []string{"66252.99999.0", testCAID}},
+		} {
+			fakeMirror(t, tt.down).Intercept(func(r *http.Request) (status int) {
+				return http.StatusServiceUnavailable
+			})
+			name := string(rune('a'+i)) + ".example"
+			_, finalizeURL := readyOrder(t, c, name)
+			csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{name}})
+			resp := finalize(c, finalizeURL, csr)
+			if resp.StatusCode != 200 {
+				t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
+			}
+			certURL, _ := resp.JSON.(map[string]any)["certificate"].(string)
+			indexString, token, _ := strings.Cut(path.Base(certURL), "-")
+			index, err := strconv.ParseInt(indexString, 10, 64)
+			if err != nil {
+				t.Fatalf("unexpected certificate URL %q", certURL)
+			}
+			date := path.Base(path.Dir(certURL))
+
+			// The certificate is the only entry of its pool, so its subtree
+			// is the entry itself.
+			signatures := fetch("subtrees/" + ca.IndexPath(index) + "-" + strconv.FormatInt(index+1, 10))
+			if ids := cosignerIDs(t, signatures); !slices.Equal(ids, tt.want) {
+				t.Errorf("certificate %d is cosigned by %v, want %v", index, ids, tt.want)
+			}
+			file := ca.IndexPath(index) + "-" + token
+			der, err := mtc.Certificate(fetch("certs/"+date+"/tbs/"+file),
+				append(fetch("certs/"+date+"/standalone/"+file), signatures...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := linter.Lint(der); err != nil {
+				t.Error(err)
+			}
+
+			fakeMirror(t, tt.down).Intercept(nil)
+			synctest.Wait()
+			syncTestMirrors(t, config)
+		}
+	})
 }

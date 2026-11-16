@@ -39,4 +39,4 @@ require (
 	modernc.org/sqlite v1.52.0 // indirect
 )
 
-replace github.com/zmap/zlint/v3 => github.com/filippo-agent/zlint/v3 v3.7.4-0.20261108135946-58b07675ef88
+replace github.com/zmap/zlint/v3 => github.com/filippo-agent/zlint/v3 v3.7.4-0.20261117091950-39dd52e4d5dc

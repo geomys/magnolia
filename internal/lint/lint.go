@@ -53,19 +53,32 @@ func PreIssuance() (*Linter, error) {
 	return newLinter(config{}, true)
 }
 
-// A Cosigner is a cosigner whose signatures standalone certificates must carry.
+// A Cosigner is a cosigner whose signatures standalone certificates carry.
 type Cosigner struct {
 	ID  mtc.TrustAnchorID
 	Key *mldsa.PublicKey
 }
 
 // Standalone returns a Linter for standalone certificates, which must carry
-// valid cosignatures from all the given cosigners.
-func Standalone(cosigners []Cosigner) (*Linter, error) {
-	if len(cosigners) == 0 {
-		return nil, errors.New("no cosigners")
+// valid cosignatures from all of cas and, if there are any mirrors, from at
+// least one of them. Cosignatures from additional mirrors must be valid too.
+func Standalone(cas, mirrors []Cosigner) (*Linter, error) {
+	if len(cas) == 0 {
+		return nil, errors.New("no CA cosigners")
 	}
 	c := config{Mode: "standalone"}
+	var err error
+	if c.Cosigners, err = configCosigners(cas); err != nil {
+		return nil, err
+	}
+	if c.Mirrors, err = configCosigners(mirrors); err != nil {
+		return nil, err
+	}
+	return newLinter(c, false)
+}
+
+func configCosigners(cosigners []Cosigner) ([]configCosigner, error) {
+	var cs []configCosigner
 	for _, cosigner := range cosigners {
 		if cosigner.ID == (mtc.TrustAnchorID{}) || cosigner.Key == nil {
 			return nil, errors.New("missing cosigner ID or key")
@@ -74,12 +87,12 @@ func Standalone(cosigners []Cosigner) (*Linter, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cosigner %v: %w", cosigner.ID, err)
 		}
-		c.Cosigners = append(c.Cosigners, configCosigner{
+		cs = append(cs, configCosigner{
 			ID:        cosigner.ID.String(),
 			PublicKey: base64.StdEncoding.EncodeToString(spki),
 		})
 	}
-	return newLinter(c, false)
+	return cs, nil
 }
 
 // A Subtree is a landmark subtree.
@@ -105,6 +118,7 @@ func Landmark(subtrees [2]Subtree) (*Linter, error) {
 type config struct {
 	Mode      string
 	Cosigners []configCosigner
+	Mirrors   []configCosigner
 	Subtrees  []configSubtree
 }
 
@@ -126,7 +140,11 @@ Mode = "{{.Mode}}"
 [[e_mtc_proof_verifies.Cosigners]]
 ID = "{{.ID}}"
 PublicKey = "{{.PublicKey}}"
-Required = true
+{{end}}
+{{- range .Mirrors}}
+[[e_mtc_proof_verifies.Mirrors]]
+ID = "{{.ID}}"
+PublicKey = "{{.PublicKey}}"
 {{end}}
 {{- range .Subtrees}}
 [[e_mtc_proof_verifies.Subtrees]]
