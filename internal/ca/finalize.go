@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"context"
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -53,7 +54,16 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 	evidence := []byte(ca.orderURL(ord))
 	token := certToken()
 	dnsNames, ips := ord.names()
-	index, err := ca.issuer.issue(r.Context(), pub, dnsNames, ips, issuedAt, token, evidence)
+	// The response waits for the certificate, however long the entry takes to
+	// be sequenced, while the order is processing for any other request. If
+	// the client goes away, issuance carries on regardless of the request's
+	// context, and the order becomes valid.
+	//
+	// TODO: consider responding with the processing order and a Retry-After
+	// after a few seconds, for when the wait is longer than the client's or
+	// the server's timeout.
+	ctx := context.WithoutCancel(r.Context())
+	index, err := ca.issuer.issue(ctx, pub, dnsNames, ips, issuedAt, token, evidence)
 
 	ord.mu.Lock()
 	switch {

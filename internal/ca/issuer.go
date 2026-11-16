@@ -178,11 +178,9 @@ func (iss *Issuer) RunSequencer(ctx context.Context) error {
 	return iss.logs.RunSequencer(ctx, iss.period)
 }
 
-// issueTimeout bounds issuance. Sequencing a pool takes at most 15s, after
-// waiting for up to a sequencing period, which is expected to be short.
-//
-// It is a variable so that tests can use long sequencing periods.
-var issueTimeout = 30 * time.Second
+// uploadTimeout is the maximum time writing the files of a certificate can
+// take, once its entry is sequenced.
+const uploadTimeout = 5 * time.Second
 
 // issue builds and lints the TBSCertificate, adds its entry to the log, waits
 // for it to be sequenced and cosigned, assembles and lints the standalone
@@ -190,13 +188,7 @@ var issueTimeout = 30 * time.Second
 // index of the entry.
 //
 // If it returns [lockstep.ErrPoolFull], the entry was not added to the log.
-//
-// Once the entry is added, the certificate is issued regardless of what the
-// client does, so issue doesn't respect the cancellation of ctx.
 func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []string, ips []netip.Addr, issuedAt time.Time, token string, evidence []byte) (int64, acmeerrors.Error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), issueTimeout)
-	defer cancel()
-
 	tbs, err := mtc.TBSCertificate(&mtc.Template{
 		CAID:        iss.caID,
 		IssuedAt:    issuedAt,
@@ -254,6 +246,8 @@ func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []s
 	if err != nil {
 		return 0, acmeerrors.Internal("couldn't encode standalone proof: %w", err)
 	}
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
+	defer cancel()
 	if err := iss.backend.Upload(ctx, certFileKey(notAfter, "tbs", se.Index, token), tbs, optsCertFile); err != nil {
 		return 0, acmeerrors.Internal("couldn't write TBSCertificate: %w", err)
 	}

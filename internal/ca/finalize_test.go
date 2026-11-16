@@ -2,6 +2,7 @@ package ca_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -9,11 +10,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +26,7 @@ import (
 	"time"
 
 	"geomys.org/magnolia/internal/acmetest"
+	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/lint"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/mtc"
@@ -251,6 +257,207 @@ func TestFinalizeConcurrent(t *testing.T) {
 		resp = c2.Do(&acmetest.Request{Method: "POST", URL: orderURL, Key: c2.Key("account")})
 		if status := resp.JSON.(map[string]any)["status"]; status != "valid" {
 			t.Errorf("order is %v after finalizing, want valid", status)
+		}
+	})
+}
+
+// orderStatus returns the status and certificate URL of an order.
+func orderStatus(t testing.TB, c *acmetest.Client, orderURL string) (status, certURL string) {
+	t.Helper()
+	resp := c.Do(&acmetest.Request{Method: "POST", URL: orderURL, Key: c.Key("account")})
+	if resp.StatusCode != 200 {
+		t.Fatalf("order: %d %s", resp.StatusCode, resp.Body)
+	}
+	obj := resp.JSON.(map[string]any)
+	status, _ = obj["status"].(string)
+	certURL, _ = obj["certificate"].(string)
+	return status, certURL
+}
+
+// abandonableFinalize starts a finalize request that is abandoned when ctx is
+// canceled, like by a client that goes away, and returns a channel that is
+// closed when the client is done with it.
+func abandonableFinalize(ctx context.Context, t testing.TB, c *acmetest.Client, hc *http.Client, finalizeURL, csr string) <-chan struct{} {
+	t.Helper()
+	account := c.Key("account")
+	protected := fmt.Sprintf(`{"alg":%q,"kid":%q,"nonce":%q,"url":%q}`,
+		account.Alg(), account.KID, c.Nonce(), finalizeURL)
+	body := c.Sign(account, protected, []byte(`{"csr":"`+csr+`"}`))
+	req, err := http.NewRequestWithContext(ctx, "POST", finalizeURL, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/jose+json")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := hc.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("abandoned finalize got a response: %d", resp.StatusCode)
+		}
+	}()
+	return done
+}
+
+// TestFinalizeAbandoned verifies that if the client goes away while its entry
+// waits to be sequenced, the order stays processing and is finalized anyway,
+// and the client can come back for the certificate.
+func TestFinalizeAbandoned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestIssuerConfig(t)
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+		orderURL, finalizeURL := readyOrder(t, c, "example.org")
+		csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.org"}})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		abandoned := abandonableFinalize(ctx, t, c, srv.Client(), finalizeURL, csr)
+		synctest.Wait()
+		cancel()
+		<-abandoned
+		synctest.Wait()
+		if status, _ := orderStatus(t, c, orderURL); status != "processing" {
+			t.Errorf("order is %v while waiting to be sequenced, want processing", status)
+		}
+		resp := finalize(c, finalizeURL, csr)
+		if resp.StatusCode != 403 || resp.Problem == nil ||
+			resp.Problem.Type != "urn:ietf:params:acme:error:orderNotReady" {
+			t.Errorf("second finalize: got %d %s, want a 403 orderNotReady", resp.StatusCode, resp.Body)
+		}
+
+		time.Sleep(testSequencingPeriod)
+		synctest.Wait()
+		status, certURL := orderStatus(t, c, orderURL)
+		if status != "valid" {
+			t.Errorf("order is %v after the client went away, want valid", status)
+		}
+		index, token, _ := strings.Cut(path.Base(certURL), "-")
+		if index != "1" || token == "" {
+			t.Fatalf("unexpected certificate URL %q", certURL)
+		}
+		date := path.Base(path.Dir(certURL))
+		for _, kind := range []string{"tbs", "standalone"} {
+			key := "certs/" + date + "/" + kind + "/" + ca.IndexPath(1) + "-" + token
+			if _, err := config.Logs.Backend.Fetch(t.Context(), key); err != nil {
+				t.Errorf("certificate file was not written: %v", err)
+			}
+		}
+	})
+}
+
+// TestFinalizeOrderExpired verifies that an entry that waits to be sequenced
+// for longer than the lifetime of its order is issued anyway, although the
+// certificate can't be retrieved, and that issuance carries on after it.
+func TestFinalizeOrderExpired(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		config := newTestIssuerConfigIn(t, dir)
+		config.SequencingPeriod = 4 * time.Hour
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+		orderURL, finalizeURL := readyOrder(t, c, "example.org")
+		csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.org"}})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		abandoned := abandonableFinalize(ctx, t, c, srv.Client(), finalizeURL, csr)
+		synctest.Wait()
+		cancel()
+		<-abandoned
+
+		time.Sleep(3*time.Hour + time.Minute)
+		synctest.Wait()
+		resp := c.Do(&acmetest.Request{Method: "POST", URL: orderURL, Key: c.Key("account")})
+		if resp.StatusCode != 404 {
+			t.Errorf("expired order: got %d %s, want a 404", resp.StatusCode, resp.Body)
+		}
+		if n := countCertFiles(t, dir, 1); n != 0 {
+			t.Errorf("found %d files for certificate 1 before it was sequenced", n)
+		}
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if n := countCertFiles(t, dir, 1); n == 0 {
+			t.Errorf("certificate 1 was not written after its order expired")
+		}
+
+		// The next order also expires while it waits, but its finalize request
+		// gets the certificate URL.
+		_, finalizeURL = readyOrder(t, c, "example.com")
+		csr = c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.com"}})
+		resp = finalize(c, finalizeURL, csr)
+		if resp.StatusCode != 200 {
+			t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
+		}
+		obj := resp.JSON.(map[string]any)
+		certURL, _ := obj["certificate"].(string)
+		if index, _, _ := strings.Cut(path.Base(certURL), "-"); obj["status"] != "valid" || index != "2" {
+			t.Errorf("next order is %v with certificate URL %q, want valid with index 2", obj["status"], certURL)
+		}
+	})
+}
+
+// countCertFiles returns the number of certificate files for the entry at
+// index in the local directory dir.
+func countCertFiles(t testing.TB, dir string, index int64) int {
+	t.Helper()
+	var n int
+	err := filepath.WalkDir(filepath.Join(dir, "certs"), func(name string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasPrefix(d.Name(), ca.IndexPath(index)+"-") {
+			n++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// stuckCertsBackend is a backend where uploads of certificate files block
+// until their context is done.
+type stuckCertsBackend struct{ lockstep.Backend }
+
+func (b stuckCertsBackend) Upload(ctx context.Context, key string, data []byte, opts *lockstep.UploadOptions) error {
+	if strings.HasPrefix(key, "certs/") {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.Backend.Upload(ctx, key, data, opts)
+}
+
+// TestFinalizeUploadTimeout verifies that finalization fails, rather than
+// wait forever, if the certificate files can't be written once the entry is
+// sequenced.
+func TestFinalizeUploadTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestIssuerConfig(t)
+		config.Logs.Backend = stuckCertsBackend{config.Logs.Backend}
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+		orderURL, finalizeURL := readyOrder(t, c, "example.org")
+		csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.org"}})
+
+		start := time.Now()
+		resp := finalize(c, finalizeURL, csr)
+		if resp.StatusCode != 500 || resp.Problem == nil ||
+			resp.Problem.Type != "urn:ietf:params:acme:error:serverInternal" {
+			t.Errorf("finalize: got %d %s, want a 500 serverInternal", resp.StatusCode, resp.Body)
+		}
+		if d := time.Since(start); d > testSequencingPeriod+time.Minute {
+			t.Errorf("finalize took %v", d)
+		}
+		if status, _ := orderStatus(t, c, orderURL); status != "invalid" {
+			t.Errorf("order is %v, want invalid", status)
 		}
 	})
 }
