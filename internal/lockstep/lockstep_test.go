@@ -270,6 +270,171 @@ func TestSequenceUploadPaths(t *testing.T) {
 	})
 }
 
+// TestStagingReplicas verifies that the staging bundle of a pool is stored by
+// a replica before the pool is signed, and that it is never discarded from it.
+func TestStagingReplicas(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		r1, r2 := NewMemoryBackend(t), NewMemoryBackend(t)
+		config.StagingReplicas = []lockstep.Backend{r1, r2}
+		tl := NewEmptyTestLogsWithConfig(t, config)
+
+		// An empty pool has no staging bundle.
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		synctest.Wait()
+		if n := r1.uploads.Load() + r2.uploads.Load(); n != 0 {
+			t.Errorf("got %d uploads to replicas for an empty pool, expected 0", n)
+		}
+
+		var staged uint64
+		tl.Config.Faults.UpdateCallback = func() (apply bool, err error) {
+			staged = r1.uploads.Load() + r2.uploads.Load()
+			return true, nil
+		}
+		for range tileWidth + 1 {
+			addEntry(t, tl)
+		}
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		tl.Config.Faults.UpdateCallback = nil
+		if staged == 0 {
+			t.Error("the pool was signed before a replica stored its staging bundle")
+		}
+		tl.CheckLog(tileWidth + 1)
+
+		// The only upload to the replicas is the bundle LoadLogs would
+		// recover from. Sequencing only waits for the first replica to store it.
+		synctest.Wait()
+		path := stagingPath(t, tl)
+		local := tl.Config.Backend.(*MemoryBackend)
+		var stored int
+		for i, r := range []*MemoryBackend{r1, r2} {
+			for key, bundle := range r.m {
+				if key != path {
+					t.Errorf("replica %d has %q, expected only %q", i, key, path)
+				} else if !bytes.Equal(bundle, local.m[path]) {
+					t.Errorf("the bundle on replica %d differs from the local one", i)
+				}
+				stored++
+			}
+			if len(r.del) != 0 {
+				t.Errorf("replica %d had %d keys discarded", i, len(r.del))
+			}
+		}
+		if stored == 0 {
+			t.Error("no replica has the bundle")
+		}
+	})
+}
+
+// TestStagingReplicasFailure verifies that a pool is not signed unless a
+// replica stored its staging bundle, and that one replica is enough.
+func TestStagingReplicasFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		r1, r2 := NewMemoryBackend(t), NewMemoryBackend(t)
+		config.StagingReplicas = []lockstep.Backend{r1, r2}
+		tl := NewEmptyTestLogsWithConfig(t, config)
+
+		// The second replica stores the bundle and then fails, like on a
+		// response timeout, leaving behind a bundle that is never signed.
+		r1.UploadCallback = failUpload("staging/", false)
+		r2.UploadCallback = failUpload("staging/", true)
+		signed := false
+		tl.Config.Faults.UpdateCallback = func() (apply bool, err error) {
+			signed = true
+			return true, nil
+		}
+		wait := addEntryExpectFailure(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		if _, err := wait(); errors.Is(err, lockstep.ErrFatal) {
+			t.Errorf("got fatal error %v, expected a non-fatal one", err)
+		}
+		if signed {
+			t.Error("the pool was signed without a replica storing its staging bundle")
+		}
+		tl.CheckLog(0)
+		if len(r1.m) != 0 || len(r2.m) != 1 {
+			t.Errorf("replicas have %d and %d bundles, expected 0 and 1", len(r1.m), len(r2.m))
+		}
+
+		// One replica is enough, and the bundle that was never signed doesn't
+		// get in the way.
+		r2.UploadCallback = nil
+		tl.Config.Faults.UpdateCallback = nil
+		addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		tl.CheckLog(1)
+		if _, err := r2.Fetch(t.Context(), stagingPath(t, tl)); err != nil {
+			t.Errorf("the working replica doesn't have the bundle: %v", err)
+		}
+
+		tl = ReloadLogs(t, tl)
+		addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		tl.CheckLog(2)
+		if _, err := r2.Fetch(t.Context(), stagingPath(t, tl)); err != nil {
+			t.Errorf("the working replica doesn't have the bundle after a reload: %v", err)
+		}
+	})
+}
+
+// hangingBackend is a [lockstep.Backend] whose uploads only return when their
+// context ends, with its error, which is sent to canceled.
+type hangingBackend struct {
+	lockstep.Backend
+	canceled chan error
+}
+
+func (b *hangingBackend) Upload(ctx context.Context, key string, data []byte, opts *lockstep.UploadOptions) error {
+	<-ctx.Done()
+	b.canceled <- ctx.Err()
+	return ctx.Err()
+}
+
+// TestStagingReplicaSlow verifies that sequencing only waits for the first
+// replica to store a bundle, and cancels the uploads to the others, rather
+// than waiting for them or leaving them running.
+func TestStagingReplicaSlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		slow := &hangingBackend{canceled: make(chan error, 1)}
+		fast := NewMemoryBackend(t)
+		config.StagingReplicas = []lockstep.Backend{slow, fast}
+		tl := NewEmptyTestLogsWithConfig(t, config)
+
+		// Every bundle is uploaded to the slow replica, even though the
+		// previous upload to it was canceled.
+		for i := range 3 {
+			start := time.Now()
+			addEntry(t, tl)
+			fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+			tl.CheckLog(int64(i + 1))
+			if err := <-slow.canceled; !errors.Is(err, context.Canceled) {
+				t.Errorf("the upload to the slow replica ended with %v, expected context.Canceled", err)
+			}
+			if waited := time.Since(start); waited != 0 {
+				t.Errorf("sequencing took %v with a slow replica", waited)
+			}
+			if _, err := fast.Fetch(t.Context(), stagingPath(t, tl)); err != nil {
+				t.Errorf("the fast replica doesn't have the bundle: %v", err)
+			}
+		}
+
+		// Alone, the slow replica fails the pool once it times out.
+		fast.UploadCallback = failUpload("staging/", false)
+		start := time.Now()
+		addEntryExpectFailure(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		tl.CheckLog(3)
+		if err := <-slow.canceled; !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the upload to the slow replica ended with %v, expected context.DeadlineExceeded", err)
+		}
+		if waited := time.Since(start); waited != time.Second {
+			t.Errorf("sequencing waited %v for the slow replica, expected 1s", waited)
+		}
+	})
+}
+
 func TestPoolFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tl := NewEmptyTestLogs(t)

@@ -37,6 +37,14 @@ type Config struct {
 	EvidenceOrigin    string
 	EvidenceVerifiers []*torchwood.CosignatureVerifier
 
+	// StagingReplicas are backends on other machines to which bundles of new
+	// tiles are uploaded before signing a pool. At least one upload must
+	// succeed before signing continues.
+	//
+	// Staging bundles are never discarded from the replicas, and might be
+	// orphaned if the pool fails signing.
+	StagingReplicas []Backend
+
 	// SubtreesSigned, if not nil, is called once for each non-empty sequenced
 	// pool, with the subtree(s) covering the new entries.
 	//
@@ -738,6 +746,9 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 	// Upload tiles to staging, where they can be recovered by [LoadLogs] if we
 	// crash right after updating the lock database. See also
 	// https://github.com/FiloSottile/sunlight/issues/11.
+	//
+	// The staging bundle also goes to the replicas, so that the entries are on
+	// another machine by the time the checkpoint that commits to them is signed.
 	stagedUploads, err := marshalStagedUploads(tileUploads)
 	if err != nil {
 		return acmeerrors.Internal("couldn't marshal staged uploads: %w", err)
@@ -757,6 +768,9 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 		defer cancel()
 		if err := ls.c.Backend.Upload(ctxStrict, stagingPath, gzipData, optsStaging); err != nil {
 			return acmeerrors.Internal("couldn't upload staged tiles: %w", err)
+		}
+		if err := ls.replicateStaging(ctx, stagingPath, gzipData); err != nil {
+			return acmeerrors.Internal("couldn't upload staged tiles to a replica: %w", err)
 		}
 	}
 
@@ -849,6 +863,42 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 		"tiles", len(tileUploads), "elapsed", time.Since(start))
 
 	return nil
+}
+
+// replicateStaging uploads a staging bundle to all the replicas at once, each
+// subject to strictTimeout, and returns as soon as one of them has stored it,
+// canceling the uploads to the others.
+func (ls *Logs) replicateStaging(ctx context.Context, path string, data []byte) error {
+	if len(ls.c.StagingReplicas) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, strictTimeout)
+	defer cancel()
+	results := make(chan error, len(ls.c.StagingReplicas))
+	for i, b := range ls.c.StagingReplicas {
+		go func() {
+			err := b.Upload(ctx, path, data, optsStaging)
+			if err != nil {
+				err = fmt.Errorf("replica %d: %w", i, err)
+			}
+			results <- err
+		}()
+	}
+	var errs []error
+	for range len(ls.c.StagingReplicas) {
+		err := <-results
+		if err == nil {
+			// The uploads that failed before this one don't fail the pool,
+			// so this is the only trace they leave.
+			for _, err := range errs {
+				ls.c.Logger.WarnContext(ctx, "staging bundle upload to replica failed, but another replica stored it",
+					"path", path, "err", err)
+			}
+			return nil
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 var testingOnlyPauseSequencing func()
