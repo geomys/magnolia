@@ -23,6 +23,7 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/lockstep"
+	"geomys.org/magnolia/internal/tlogmirror/mirrortest"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/mod/sumdb/note"
 	"golang.org/x/mod/sumdb/tlog"
@@ -67,6 +68,29 @@ type testConfig struct {
 
 	// Subtrees records the calls to SubtreesSigned.
 	Subtrees *subtreesHook
+
+	// Mirrors are the mirrors behind CosignerMirrors, in the same order.
+	Mirrors []*testMirror
+}
+
+// testMirror is a fake cosigner mirror, with the [lockstep.Mirror] for it.
+type testMirror struct {
+	*lockstep.Mirror
+	Fake *mirrortest.Mirror
+}
+
+// addMirror adds a fake cosigner mirror, which has neither log, to the config.
+func (c *testConfig) addMirror(name string) *testMirror {
+	fake := mirrortest.New(c.t, name)
+	var keys []note.Verifier
+	for _, s := range c.IssuanceSigners {
+		keys = append(keys, s.Verifier())
+	}
+	fake.AddLog(c.IssuanceOrigin, keys...)
+	m := &testMirror{Mirror: lockstep.NewMirror(fake.Client()), Fake: fake}
+	c.Mirrors = append(c.Mirrors, m)
+	c.CosignerMirrors = append(c.CosignerMirrors, m.Mirror)
+	return m
 }
 
 // subtreesHook is the [lockstep.Config.SubtreesSigned] hook of the test
@@ -344,6 +368,43 @@ func ReloadLogs(t testing.TB, tl *TestLogs) *TestLogs {
 	}
 }
 
+// SyncMirror stands in for whatever brings mirrors up to date: it uploads to
+// the mirror what it is missing of the issuance log, up to the checkpoint
+// committed to the signer, and tells the sequencer.
+func (tl *TestLogs) SyncMirror(m *testMirror) {
+	t := tl.t
+	t.Helper()
+	ib, _, err := lockstep.SplitLockCheckpoints(lockRow(t, tl.Config.DBPath))
+	fatalIfErr(t, err)
+	m.Synced(m.Fake.Sync(t, ib, mirrortest.Tiles(func(ctx context.Context, path string) ([]byte, error) {
+		return tl.Config.Backend.Fetch(ctx, "issuance/"+path)
+	})))
+}
+
+// CheckMirror verifies that the mirror holds exactly the first size entries
+// of the issuance log.
+func (tl *TestLogs) CheckMirror(m *testMirror, size int64) {
+	t := tl.t
+	t.Helper()
+	name := m.Client().Verifier().Name()
+	if got := m.Fake.Size(tl.Config.IssuanceOrigin); got != size {
+		t.Errorf("mirror %s has size %d, expected %d", name, got, size)
+		return
+	}
+	entries := m.Fake.Entries(tl.Config.IssuanceOrigin)
+	if int64(len(entries)) != size {
+		t.Errorf("mirror %s has %d entries, expected %d", name, len(entries), size)
+		return
+	}
+	tl.sequenced.mu.Lock()
+	defer tl.sequenced.mu.Unlock()
+	for i, e := range tl.sequenced.m {
+		if i < size && !bytes.Equal(entries[i], e.IssuanceLeaf) {
+			t.Errorf("mirror %s has the wrong entry %d", name, i)
+		}
+	}
+}
+
 // logSide describes one of the two logs, for test helpers that operate on
 // each of them in turn.
 type logSide struct {
@@ -569,7 +630,8 @@ func (tl *TestLogs) checkEntry(t testing.TB, e *lockstep.PendingLogEntry, expect
 }
 
 // checkSubtree verifies that se is included in its signed subtree, which is
-// cosigned by the issuance signers and was passed to SubtreesSigned.
+// cosigned by the issuance signers, and by one of the mirrors if there are
+// any, and was passed to SubtreesSigned.
 func (tl *TestLogs) checkSubtree(se lockstep.SequencedEntry) {
 	t := tl.t
 	t.Helper()
@@ -586,8 +648,12 @@ func (tl *TestLogs) checkSubtree(se lockstep.SequencedEntry) {
 		t.Errorf("invalid inclusion proof for entry %d in subtree [%d, %d): %v", se.Index, st.Start, st.End, err)
 	}
 	signers := tl.Config.IssuanceSigners
-	if len(st.Signatures) != len(signers) {
-		t.Errorf("subtree [%d, %d) has %d signatures, want %d", st.Start, st.End, len(st.Signatures), len(signers))
+	want := len(signers)
+	if len(tl.Config.Mirrors) > 0 {
+		want++
+	}
+	if len(st.Signatures) != want {
+		t.Errorf("subtree [%d, %d) has %d signatures, want %d", st.Start, st.End, len(st.Signatures), want)
 		return
 	}
 	for i, s := range signers {
@@ -595,6 +661,16 @@ func (tl *TestLogs) checkSubtree(se lockstep.SequencedEntry) {
 		if sig.Cosigner != s.Name() || sig.KeyHash != s.KeyHash() ||
 			!s.Verifier().VerifySubtreeRaw(tl.Config.IssuanceOrigin, st.Start, st.End, st.Hash, sig.Signature) {
 			t.Errorf("invalid signature from %q on subtree [%d, %d)", s.Name(), st.Start, st.End)
+		}
+	}
+	if len(tl.Config.Mirrors) > 0 {
+		sig := st.Signatures[len(signers)]
+		if !slices.ContainsFunc(tl.Config.Mirrors, func(m *testMirror) bool {
+			v := m.Client().Verifier()
+			return sig.Cosigner == v.Name() && sig.KeyHash == v.KeyHash() &&
+				v.VerifySubtreeRaw(tl.Config.IssuanceOrigin, st.Start, st.End, st.Hash, sig.Signature)
+		}) {
+			t.Errorf("invalid mirror signature from %q on subtree [%d, %d)", sig.Cosigner, st.Start, st.End)
 		}
 	}
 	if !tl.Config.Subtrees.recorded(st) {

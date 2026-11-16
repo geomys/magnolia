@@ -45,6 +45,14 @@ type Config struct {
 	// orphaned if the pool fails signing.
 	StagingReplicas []Backend
 
+	// CosignerMirrors are the mirrors whose subtree cosignatures go in
+	// standalone certificates. Each pool is submitted to all up-to-date
+	// mirrors, and its subtrees are cosigned by the first mirror to finish.
+	//
+	// If no mirror is up-to-date, sequencing is skipped, waiting for
+	// synchronization.
+	CosignerMirrors []*Mirror
+
 	// SubtreesSigned, if not nil, is called once for each non-empty sequenced
 	// pool, with the subtree(s) covering the new entries.
 	//
@@ -63,6 +71,18 @@ func (c *Config) validate() error {
 	}
 	if len(c.IssuanceVerifiers) == 0 || len(c.EvidenceVerifiers) == 0 {
 		return errors.New("logs must have at least one verifier")
+	}
+	// Subtree signatures are told apart by the name of their cosigner.
+	names := make(map[string]bool)
+	for _, v := range c.IssuanceVerifiers {
+		names[v.Name()] = true
+	}
+	for _, m := range c.CosignerMirrors {
+		name := m.c.Verifier().Name()
+		if names[name] {
+			return fmt.Errorf("mirror %q has the name of another cosigner", name)
+		}
+		names[name] = true
 	}
 	return nil
 }
@@ -163,6 +183,7 @@ func CreateLogs(ctx context.Context, config Config, first *PendingLogEntry) erro
 	if err := checkLeaf(first); err != nil {
 		return err
 	}
+	config.CosignerMirrors = nil
 	ls, _, err := LoadLogs(ctx, config)
 	if err != nil {
 		return fmt.Errorf("couldn't load created logs: %w", err)
@@ -471,7 +492,9 @@ type SequencedEntry struct {
 type SignedSubtree struct {
 	Start, End int64
 	Hash       tlog.Hash
-	Signatures []SubtreeSignature // in the order of [Config.IssuanceVerifiers]
+	// Signatures are one for each of [Config.IssuanceVerifiers], in order,
+	// followed by one from one of [Config.CosignerMirrors], if there are any.
+	Signatures []SubtreeSignature
 }
 
 const maxLeafSize = 65535
@@ -580,8 +603,18 @@ const strictTimeout = 1 * time.Second
 var errFatal = errors.New("fatal sequencing error")
 
 func (ls *Logs) sequence(ctx context.Context) error {
+	// If all mirrors are behind, leave the pool where it is.
+	// Hopefully they will be synchronized before one of the future rounds.
+	allMirrorsAreBehind := ls.updateCurrentMirrors() == 0 && len(ls.c.CosignerMirrors) > 0
+
 	ls.poolMu.Lock()
 	p := ls.currentPool
+	if n := len(p.pendingLeaves); n > 0 && allMirrorsAreBehind {
+		ls.poolMu.Unlock()
+		ls.c.Logger.WarnContext(ctx, "no mirror is current, pool not sequenced",
+			"tree_size", ls.issuanceLog.tree.N, "entries", n)
+		return nil
+	}
 	ls.currentPool = newPool()
 	ls.poolMu.Unlock()
 
@@ -850,6 +883,30 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 		if err := ls.c.Backend.Discard(ctx, stagingPath); err != nil {
 			ls.c.Logger.ErrorContext(ctx, "staging bundle discard failed",
 				"tree_size", newSize, "err", err)
+		}
+	}
+
+	if len(ls.c.CosignerMirrors) > 0 && len(p.pendingLeaves) > 0 {
+		leaves := make([][]byte, len(p.pendingLeaves))
+		for i, e := range p.pendingLeaves {
+			leaves[i] = e.IssuanceLeaf
+		}
+		packages, err := entryPackages(newSize, leaves, issuanceHashes)
+		if err != nil {
+			return acmeerrors.Internal("couldn't prepare entries for the mirrors: %w", err)
+		}
+		sigs, err := ls.cosign(ctx, &submission{
+			oldSize: oldSize, newSize: newSize,
+			checkpoint: issuanceCheckpoint, proof: proofs[0],
+			packages: packages, subtrees: issuanceSubtrees,
+		})
+		if err != nil {
+			// Like for a checkpoint upload failure, the entries are in the
+			// logs, but can't be made into certificates.
+			return acmeerrors.Internal("couldn't get subtrees cosigned by a mirror: %w", err)
+		}
+		for i, st := range signedSubtrees {
+			st.Signatures = append(st.Signatures, sigs[i])
 		}
 	}
 
