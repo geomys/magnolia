@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -74,6 +75,25 @@ func main() {
 		), slog.LevelWarn),
 	})
 	magnoliaMetrics := prometheus.WrapRegistererWithPrefix("magnolia_", metrics)
+
+	buildInfo, _ := debug.ReadBuildInfo()
+	buildVersion := buildInfo.Main.Version
+	buildCommit := ""
+	for _, s := range buildInfo.Settings {
+		if s.Key == "vcs.revision" {
+			buildCommit = s.Value
+			break
+		}
+	}
+	buildInfoGauge := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "build_info",
+			Help: "Build information about the running magnolia-ca binary.",
+		},
+		[]string{"version", "commit"},
+	)
+	buildInfoGauge.WithLabelValues(buildVersion, buildCommit).Set(1)
+	magnoliaMetrics.MustRegister(buildInfoGauge)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

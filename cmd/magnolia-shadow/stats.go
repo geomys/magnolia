@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +79,25 @@ func newMetrics() *metrics {
 	m.registerer = prometheus.WrapRegistererWithPrefix("magnolia_shadow_", m.registry)
 	m.registerer.MustRegister(
 		m.submissions, m.issuances, m.duration, m.identifiers, m.requests)
+
+	buildInfo, _ := debug.ReadBuildInfo()
+	buildVersion := buildInfo.Main.Version
+	buildCommit := ""
+	for _, s := range buildInfo.Settings {
+		if s.Key == "vcs.revision" {
+			buildCommit = s.Value
+			break
+		}
+	}
+	buildInfoGauge := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "build_info",
+			Help: "Build information about the running magnolia-shadow binary.",
+		},
+		[]string{"version", "commit"},
+	)
+	buildInfoGauge.WithLabelValues(buildVersion, buildCommit).Set(1)
+	m.registerer.MustRegister(buildInfoGauge)
 	return m
 }
 
