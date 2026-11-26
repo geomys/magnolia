@@ -33,6 +33,7 @@ import (
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/mtc"
 	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/crypto/cryptobyte/asn1"
 )
 
 // readyOrder creates an account if needed and a ready order for names, which
@@ -340,11 +341,9 @@ func TestFinalizeAbandoned(t *testing.T) {
 			t.Fatalf("unexpected certificate URL %q", certURL)
 		}
 		date := path.Base(path.Dir(certURL))
-		for _, kind := range []string{"tbs", "standalone"} {
-			key := "certs/" + date + "/" + kind + "/" + ca.IndexPath(1) + "-" + token
-			if _, err := config.Logs.Backend.Fetch(t.Context(), key); err != nil {
-				t.Errorf("certificate file was not written: %v", err)
-			}
+		key := "certs/" + date + "/" + ca.IndexPath(1) + "-" + token
+		if _, err := config.Logs.Backend.Fetch(t.Context(), key); err != nil {
+			t.Errorf("certificate file was not written: %v", err)
 		}
 	})
 }
@@ -437,7 +436,7 @@ func (b stuckCertsBackend) Upload(ctx context.Context, key string, data []byte, 
 }
 
 // TestFinalizeUploadTimeout verifies that finalization fails, rather than
-// wait forever, if the certificate files can't be written once the entry is
+// wait forever, if the certificate file can't be written once the entry is
 // sequenced.
 func TestFinalizeUploadTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -539,9 +538,14 @@ func TestFinalizeFiles(t *testing.T) {
 			return b
 		}
 
-		tbs := fetch("certs/" + date + "tbs/002-" + token)
-		// The standalone file followed by the subtrees file is an MTCProof.
-		mtcProof := append(fetch("certs/"+date+"standalone/002-"+token), fetch("subtrees/000-4")...)
+		// The certificate file is the TBSCertificate, and the rest of it
+		// followed by the subtrees file is an MTCProof.
+		certFile := cryptobyte.String(fetch("certs/" + date + "002-" + token))
+		var tbs cryptobyte.String
+		if !certFile.ReadASN1Element(&tbs, asn1.SEQUENCE) {
+			t.Fatal("malformed certificate file")
+		}
+		mtcProof := slices.Concat(certFile, fetch("subtrees/000-4"))
 		s := cryptobyte.String(mtcProof)
 		var extensions uint16
 		var start, end uint64
@@ -712,9 +716,14 @@ func TestFinalizeMirrors(t *testing.T) {
 			if ids := cosignerIDs(t, signatures); !slices.Equal(ids, tt.want) {
 				t.Errorf("certificate %d is cosigned by %v, want %v", index, ids, tt.want)
 			}
-			file := ca.IndexPath(index) + "-" + token
-			der, err := mtc.Certificate(fetch("certs/"+date+"/tbs/"+file),
-				append(fetch("certs/"+date+"/standalone/"+file), signatures...))
+			// The certificate file is the TBSCertificate followed by the rest
+			// of the proof.
+			file := cryptobyte.String(fetch("certs/" + date + "/" + ca.IndexPath(index) + "-" + token))
+			var tbs cryptobyte.String
+			if !file.ReadASN1Element(&tbs, asn1.SEQUENCE) {
+				t.Fatal("malformed certificate file")
+			}
+			der, err := mtc.Certificate(tbs, slices.Concat(file, signatures))
 			if err != nil {
 				t.Fatal(err)
 			}

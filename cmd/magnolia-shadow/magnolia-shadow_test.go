@@ -283,16 +283,16 @@ func TestIssued(t *testing.T) {
 	if logs.String() != "" {
 		t.Errorf("unexpected logs:\n%s", logs)
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "certs", "*", "tbs", "*"))
+	files, err := filepath.Glob(filepath.Join(dir, "certs", "*", "*"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("certificates issued by the CA: %q, %v", files, err)
 	}
-	tbs, err := os.ReadFile(files[0])
+	cert, err := os.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"shadow.example.com", "*.wildcard.example.com", string([]byte{8, 8, 4, 4})} {
-		if !bytes.Contains(tbs, []byte(name)) {
+		if !bytes.Contains(cert, []byte(name)) {
 			t.Errorf("issued certificate doesn't include %q", name)
 		}
 	}
@@ -378,7 +378,7 @@ func TestFailures(t *testing.T) {
 		}
 	})
 
-	if files, _ := filepath.Glob(filepath.Join(dir, "certs", "*", "tbs", "*")); len(files) != 0 {
+	if files, _ := filepath.Glob(filepath.Join(dir, "certs", "*", "*")); len(files) != 0 {
 		t.Errorf("the CA issued certificates: %q", files)
 	}
 }

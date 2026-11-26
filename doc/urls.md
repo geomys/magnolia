@@ -61,8 +61,8 @@ split into groups of three digits.
 | `issuance/1/tile/...`                           | `issuance/tile/...` |
 | `issuance/1/landmarks`                          | `landmarks` |
 | `issuance/1/subtrees/<start>-<end>`             | `subtrees/<start>-<end>` |
-| `certificate/1/<date>/<index>-<token>`          | `certs/<date>/tbs/<index>-<token>`<br>`certs/<date>/standalone/<index>-<token>`<br>`subtrees/<start>-<end>` |
-| `certificate/1/<date>/<index>-<token>/landmark` | `certs/<date>/tbs/<index>-<token>`<br>`certs/<date>/landmark/<index>-<token>` |
+| `certificate/1/<date>/<index>-<token>`          | `certs/<date>/<index>-<token>`<br>`subtrees/<start>-<end>` |
+| `certificate/1/<date>/<index>-<token>/landmark` | `certs/<date>/<index>-<token>`<br>`landmarks`<br>`issuance/tile/...` |
 | `evidence/1/checkpoint`                         | `evidence/checkpoint` |
 | `evidence/1/tile/...`                           | `evidence/tile/...` |
 

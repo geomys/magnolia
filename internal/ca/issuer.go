@@ -190,7 +190,7 @@ func (iss *Issuer) RunSequencer(ctx context.Context) error {
 	return iss.logs.RunSequencer(ctx, iss.period)
 }
 
-// uploadTimeout is the maximum time writing the files of a certificate can
+// uploadTimeout is the maximum time writing the file of a certificate can
 // take, once its entry is sequenced.
 const uploadTimeout = 5 * time.Second
 
@@ -264,11 +264,8 @@ func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []s
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
-	if err := iss.backend.Upload(ctx, certFileKey(notAfter, "tbs", se.Index, token), tbs, optsCertFile); err != nil {
-		return 0, acmeerrors.Internal("couldn't write TBSCertificate: %w", err)
-	}
-	if err := iss.backend.Upload(ctx, certFileKey(notAfter, "standalone", se.Index, token), standalone, optsCertFile); err != nil {
-		return 0, acmeerrors.Internal("couldn't write standalone proof: %w", err)
+	if err := iss.backend.Upload(ctx, certFileKey(notAfter, se.Index, token), slices.Concat(tbs, standalone), optsCertFile); err != nil {
+		return 0, acmeerrors.Internal("couldn't write certificate file: %w", err)
 	}
 	return se.Index, nil
 }
@@ -303,15 +300,15 @@ func (iss *Issuer) cosignatures(st *lockstep.SignedSubtree) ([]mtc.Cosignature, 
 // next to issuance/ and evidence/. certs/ is sharded by notAfter UTC date, so
 // directories can be pruned once certificates expire.
 //
-//	certs/<YYYY-MM-DD>/tbs/<index>-<token>          TBSCertificate, with the serial number set
-//	certs/<YYYY-MM-DD>/standalone/<index>-<token>   MTCProof up to the signatures field
-//	certs/<YYYY-MM-DD>/landmark/<index>-<token>     MTCProof with no signatures, by the landmarker
-//	subtrees/<start>-<end>                          MTCProof signatures field
+//	certs/<YYYY-MM-DD>/<index>-<token>   TBSCertificate, with the serial number set,
+//	                                     followed by the MTCProof up to the signatures field
+//	subtrees/<start>-<end>               MTCProof signatures field
 //
-// Standalone certificates are split into TBS (tbs/), per-certificate proof
-// (standalone/), and per-subtree cosignatures (subtrees/).
+// Standalone certificates are split into the per-certificate file (certs/)
+// and the per-subtree cosignatures (subtrees/).
 //
-// Landmark certificates are split into TBS (tbs/) and proof (landmark/).
+// Landmark certificates are made of the TBSCertificate and of an inclusion
+// proof computed from the tiles of the issuance log.
 //
 // <index> and <start> are split into groups of three digits like tile indexes
 // in c2sp.org/tlog-tiles paths, to keep directories small, so for example the
@@ -324,8 +321,8 @@ func (iss *Issuer) cosignatures(st *lockstep.SignedSubtree) ([]mtc.Cosignature, 
 var optsCertFile = &lockstep.UploadOptions{Immutable: true, BestEffort: true}
 var optsSubtreeFile = &lockstep.UploadOptions{Immutable: true}
 
-func certFileKey(notAfter time.Time, kind string, index int64, token string) string {
-	return "certs/" + notAfter.Format(time.DateOnly) + "/" + kind + "/" + indexPath(index) + "-" + token
+func certFileKey(notAfter time.Time, index int64, token string) string {
+	return "certs/" + notAfter.Format(time.DateOnly) + "/" + indexPath(index) + "-" + token
 }
 
 // certToken returns a random 40-bit token, encoded as 8 base32 characters.

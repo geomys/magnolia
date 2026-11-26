@@ -277,7 +277,7 @@ func TestReadPathCertificate(t *testing.T) {
 			prefix + date + "/1-" + strings.ToLower(token),
 			prefix + "2000-01-01/1-" + token,
 			prefix + "tomorrow/1-" + token,
-			prefix + date + "/tbs/001-" + token,
+			prefix + date + "/001-" + token,
 		} {
 			resp, body := rt.do("GET", u)
 			if resp.StatusCode != 404 {
@@ -321,7 +321,7 @@ func TestReadPathCertificateExpired(t *testing.T) {
 
 		// The files of the certificate, which has index 1, are still there.
 		date, id, _ := strings.Cut(strings.TrimPrefix(certURL, testReadPrefix+"/certificate/1/"), "/")
-		rt.readFile("certs/" + date + "/tbs/00" + id)
+		rt.readFile("certs/" + date + "/00" + id)
 	})
 }
 
@@ -367,7 +367,7 @@ func TestReadPathLogs(t *testing.T) {
 		// Only the documented URLs are served: no directories, no certificate
 		// files, no staging bundles, and no other methods.
 		date := certURL[len(testReadPrefix+"/certificate/1/"):][:len(time.DateOnly)]
-		rt.readFile("certs/" + date + "/tbs/001-" + token)
+		rt.readFile("certs/" + date + "/001-" + token)
 		for _, path := range []string{
 			"",
 			"/",
@@ -383,7 +383,7 @@ func TestReadPathLogs(t *testing.T) {
 			"/issuance/2/checkpoint",
 			"/issuance/checkpoint",
 			"/evidence/1/subtrees/001-2",
-			"/certs/" + date + "/tbs/001-" + token,
+			"/certs/" + date + "/001-" + token,
 			"/certificate/1/" + date,
 			"/subtrees/001-2",
 			"/staging",

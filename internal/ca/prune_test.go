@@ -81,8 +81,8 @@ func TestPrune(t *testing.T) {
 		// gone.
 		time.Sleep(time.Until(expiry.Add(48*time.Hour + 2*period)))
 		synctest.Wait()
-		if st := rt.prune(); st.Files != 2 {
-			t.Errorf("removed %+v, want the two files of the certificate", st)
+		if st := rt.prune(); st.Files != 1 {
+			t.Errorf("removed %+v, want the file of the certificate", st)
 		}
 		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("certs/%s was not removed: %v", date, err)

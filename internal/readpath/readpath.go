@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/crypto/cryptobyte/asn1"
 	"golang.org/x/mod/sumdb/note"
 )
 
@@ -325,24 +327,24 @@ func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The on-disk name is e.g. x001/x234/567-ABCDEFGH.
-	name := indexPath(index) + "-" + token
-	tbs, err := rp.readFile("certs/" + date + "/tbs/" + name)
+	file, err := rp.readFile("certs/" + date + "/" + indexPath(index) + "-" + token)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 
-	// The standalone file is the MTCProof up to the signatures field, which is
-	// the subtrees file.
-	standalone, err := rp.readFile("certs/" + date + "/standalone/" + name)
-	if err != nil {
-		writeError(w, err)
+	// The file is the TBSCertificate followed by the MTCProof up to the
+	// signatures field, which is the subtrees file.
+	s := cryptobyte.String(file)
+	var tbs cryptobyte.String
+	if !s.ReadASN1Element(&tbs, asn1.SEQUENCE) {
+		writeError(w, acmeerrors.Internal("malformed certificate file"))
 		return
 	}
-	s := cryptobyte.String(standalone)
+	standalone := []byte(s)
 	var start, end uint64
 	if !s.Skip(2) || !s.ReadUint48(&start) || !s.ReadUint48(&end) {
-		writeError(w, acmeerrors.Internal("malformed standalone proof"))
+		writeError(w, acmeerrors.Internal("malformed certificate file"))
 		return
 	}
 	signatures, err := rp.readFile("subtrees/" + indexPath(int64(start)) + "-" + strconv.FormatUint(end, 10))
@@ -350,7 +352,7 @@ func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	cert, cerr := mtc.Certificate(tbs, append(standalone, signatures...))
+	cert, cerr := mtc.Certificate(tbs, slices.Concat(standalone, signatures))
 	if cerr != nil {
 		writeError(w, acmeerrors.Internal("couldn't assemble certificate: %w", cerr))
 		return
