@@ -54,7 +54,7 @@ func newMetrics() *metrics {
 		issuances: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "issuances_total",
 			Help: "Number of submitted certificates, by the result of shadowing them: " +
-				"issued, dropped, unparsable, timeout, transport, protocol, or the ACME error type.",
+				"issued, dropped, unverified, unparsable, timeout, transport, protocol, or the ACME error type.",
 		}, []string{"result"}),
 		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "issuance_duration_seconds",

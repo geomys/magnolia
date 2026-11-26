@@ -2,9 +2,11 @@
 // shadowing the issuance of another CA.
 //
 // It serves the RFC 6962 add-chain endpoint of a Certificate Transparency log
-// that doesn't exist. For every submitted chain it returns an SCT, and then
-// requests from the CA, over ACME, a certificate for a random ML-DSA-44 key
-// with the identifiers of the submitted certificate.
+// that doesn't exist. For every submitted chain it returns an SCT, and then,
+// if the chain leads to one of the roots of the other CA and the certificate
+// was issued in the last hour, it requests from the CA, over ACME, a
+// certificate for a random ML-DSA-44 key with the identifiers of the submitted
+// certificate.
 //
 // The SCTs are valid, and signed by a stable key, so that submitters that
 // verify them don't fail. They are returned before issuance is attempted, so
@@ -17,11 +19,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -34,6 +39,7 @@ import (
 	"syscall"
 	"time"
 
+	"filippo.io/sunlight/chain"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -45,6 +51,7 @@ func main() {
 	caAddrFlag := fs.String("ca-addr", "", "host:port to reach the CA at over cleartext HTTP/2, "+
 		"instead of the host of the directory URL over HTTPS")
 	keyFlag := fs.String("key", "magnolia-shadow.pem", "path to the SCT signing key, created if missing")
+	rootsFlag := fs.String("roots", "", "path to the PEM file of the roots that submitted chains must lead to")
 	inflightFlag := fs.Int("max-inflight", 1000, "number of concurrent issuances beyond which submissions are dropped")
 	timeoutFlag := fs.Duration("timeout", time.Minute, "time limit of each issuance")
 	fs.Parse(os.Args[1:])
@@ -56,6 +63,17 @@ func main() {
 	}
 	if *inflightFlag <= 0 {
 		fatalError(logger, "-max-inflight must be positive")
+	}
+	if *rootsFlag == "" {
+		fatalError(logger, "missing -roots flag")
+	}
+	rootsPEM, err := os.ReadFile(*rootsFlag)
+	if err != nil {
+		fatalError(logger, "failed to read roots", "path", *rootsFlag, "err", err)
+	}
+	roots, err := parseRoots(rootsPEM)
+	if err != nil {
+		fatalError(logger, "failed to parse roots", "path", *rootsFlag, "err", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -75,7 +93,7 @@ func main() {
 	}
 	logger.Info("created ACME account", "directory", *directoryFlag, "account", client.kid)
 
-	sh := newShadow(logger, signer, client, m, *inflightFlag, *timeoutFlag)
+	sh := newShadow(logger, signer, roots, client, m, *inflightFlag, *timeoutFlag)
 
 	s := &http.Server{
 		Handler:      sh.Handler(),
@@ -153,22 +171,51 @@ func (t *reroutedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.rt.RoundTrip(req)
 }
 
+// parseRoots parses a PEM file of one or more root certificates.
+func parseRoots(pemBytes []byte) (*chain.Roots, error) {
+	roots := new(chain.Roots)
+	n := 0
+	for {
+		var block *pem.Block
+		block, pemBytes = pem.Decode(pemBytes)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("unexpected PEM block type %q", block.Type)
+		}
+		if err := roots.Add(block.Bytes); err != nil {
+			return nil, fmt.Errorf("certificate %d: %w", n, err)
+		}
+		n++
+	}
+	if n == 0 {
+		return nil, errors.New("no certificates")
+	}
+	if len(bytes.TrimSpace(pemBytes)) != 0 {
+		return nil, errors.New("trailing data after the certificates")
+	}
+	return roots, nil
+}
+
 // shadow turns add-chain submissions into issuances.
 type shadow struct {
-	logger  *slog.Logger
-	signer  *sctSigner
-	client  *acmeClient
-	metrics *metrics
-	timeout time.Duration
+	logger   *slog.Logger
+	signer   *sctSigner
+	verifier *chain.Verifier
+	client   *acmeClient
+	metrics  *metrics
+	timeout  time.Duration
 	// inflight holds a token for each issuance in progress.
 	inflight chan struct{}
 	wg       sync.WaitGroup
 }
 
-func newShadow(logger *slog.Logger, signer *sctSigner, client *acmeClient, m *metrics, maxInflight int, timeout time.Duration) *shadow {
+func newShadow(logger *slog.Logger, signer *sctSigner, roots *chain.Roots, client *acmeClient, m *metrics, maxInflight int, timeout time.Duration) *shadow {
 	sh := &shadow{
 		logger:   logger,
 		signer:   signer,
+		verifier: &chain.Verifier{Roots: roots, ExtKeyUsage: chain.ServerAuth},
 		client:   client,
 		metrics:  m,
 		timeout:  timeout,
@@ -197,8 +244,9 @@ func (sh *shadow) Handler() http.Handler {
 func (sh *shadow) Wait() { sh.wg.Wait() }
 
 // handleAddChain implements the add-chain endpoint of RFC 6962, Section 4.1.
-// The chain is not verified, and any non-empty first entry gets an SCT, even
-// if it is not a certificate that can be shadowed.
+// Any non-empty first entry gets an SCT, even if its chain doesn't verify, so
+// that a missing root is never visible to the submitter. Only certificates
+// with a verified chain are shadowed.
 func (sh *shadow) handleAddChain(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Chain [][]byte `json:"chain"`
@@ -227,15 +275,25 @@ func (sh *shadow) handleAddChain(w http.ResponseWriter, r *http.Request) {
 	}
 	sh.metrics.submissions.WithLabelValues("accepted").Inc()
 
-	sh.shadow(leaf)
+	sh.shadow(req.Chain)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.MarshalWrite(w, sct)
 }
 
-// shadow starts the issuance of a certificate with the identifiers of leaf,
-// without waiting for it, unless there are too many issuances in flight.
-func (sh *shadow) shadow(leaf []byte) {
+// maxAge is how long after its notBefore a certificate is still shadowed.
+// Let's Encrypt sets notBefore an hour before the issuance, so only the
+// certificates issued in the last hour are.
+const maxAge = 2 * time.Hour
+
+// shadow starts the issuance of a certificate with the identifiers of the
+// first certificate of the chain certs, without waiting for it, unless there
+// are too many issuances in flight.
+//
+// Nothing is issued unless the chain leads to one of the roots, and the
+// certificate is valid and not older than maxAge: the CA validates nothing, so
+// the certificate is the only evidence that the identifiers were validated.
+func (sh *shadow) shadow(certs [][]byte) {
 	select {
 	case sh.inflight <- struct{}{}:
 	default:
@@ -248,7 +306,27 @@ func (sh *shadow) shadow(leaf []byte) {
 		ctx, cancel := context.WithTimeout(context.Background(), sh.timeout)
 		defer cancel()
 
-		cert, err := x509.ParseCertificate(leaf)
+		now := time.Now()
+		verified, err := sh.verifier.Verify(certs, false)
+		reason := "chain"
+		if e, ok := errors.AsType[*chain.Error](err); ok {
+			reason = e.Reason
+		}
+		if err == nil && (now.Before(verified.NotBefore) || now.After(verified.NotAfter)) {
+			reason, err = "validity", fmt.Errorf("certificate is only valid from %v to %v",
+				verified.NotBefore.Format(time.RFC3339), verified.NotAfter.Format(time.RFC3339))
+		}
+		if err == nil && now.Sub(verified.NotBefore) > maxAge {
+			reason, err = "age", fmt.Errorf("certificate is valid from %v, more than %v ago",
+				verified.NotBefore.Format(time.RFC3339), maxAge)
+		}
+		if err != nil {
+			sh.metrics.record("unverified", 0)
+			sh.logger.Error("failed to verify submitted chain", "reason", reason, "err", err)
+			return
+		}
+
+		cert, err := x509.ParseCertificate(certs[0])
 		if err != nil {
 			sh.metrics.record("unparsable", 0)
 			sh.logger.Error("failed to parse submitted certificate", "err", err)

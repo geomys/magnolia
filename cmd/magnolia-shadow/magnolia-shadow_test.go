@@ -9,8 +9,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
@@ -20,11 +22,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"filippo.io/sunlight/chain"
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/lockstep"
@@ -183,30 +187,82 @@ func newTestShadow(t *testing.T, caAddr string, maxInflight int) (*shadow, *sync
 	}
 	logs := new(syncBuffer)
 	logger := slog.New(slog.NewTextHandler(io.MultiWriter(logs, t.Output()), nil))
-	sh := newShadow(logger, signer, client, m, maxInflight, 10*time.Second)
+	roots := new(chain.Roots)
+	if err := roots.Add(testRoot().der); err != nil {
+		t.Fatal(err)
+	}
+	sh := newShadow(logger, signer, roots, client, m, maxInflight, 10*time.Second)
 	t.Cleanup(sh.Wait)
 	return sh, logs
 }
 
-// testLeaf returns a self-signed certificate with the given names.
-func testLeaf(t *testing.T, dnsNames []string, ips []net.IP) []byte {
+// testIssuer is a root that issues the certificates submitted in tests.
+type testIssuer struct {
+	der  []byte
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func newTestIssuer(name string) *testIssuer {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		panic(err)
+	}
+	return &testIssuer{der: der, cert: cert, key: key}
+}
+
+// testRoot is the root that test shadows accept chains to.
+var testRoot = sync.OnceValue(func() *testIssuer { return newTestIssuer("Test Root") })
+
+// issue returns a certificate issued from template, with a new key.
+func (i *testIssuer) issue(t *testing.T, template *x509.Certificate) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(0xc0ffee),
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
-		DNSNames:     dnsNames,
-		IPAddresses:  ips,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, i.cert, &key.PublicKey, i.key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return der
+}
+
+// leafTemplate returns the template of a server certificate that was just
+// issued, backdated by an hour, with the given names.
+func leafTemplate(dnsNames []string, ips []net.IP) *x509.Certificate {
+	return &x509.Certificate{
+		SerialNumber: big.NewInt(0xc0ffee),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     dnsNames,
+		IPAddresses:  ips,
+	}
+}
+
+// testLeaf returns a certificate with the given names, issued by the test
+// root.
+func testLeaf(t *testing.T, dnsNames []string, ips []net.IP) []byte {
+	t.Helper()
+	return testRoot().issue(t, leafTemplate(dnsNames, ips))
 }
 
 // addChain submits a chain and checks that the response is a valid SCT for
@@ -274,7 +330,7 @@ func TestIssued(t *testing.T) {
 	sh, logs := newTestShadow(t, caAddr, 10)
 
 	leaf := testLeaf(t, []string{"shadow.example.com", "*.wildcard.example.com"}, []net.IP{net.IPv4(8, 8, 4, 4)})
-	addChain(t, sh, leaf, []byte("the chain is not looked at"))
+	addChain(t, sh, leaf, testRoot().der)
 	sh.Wait()
 
 	if sh.metrics.issued != 1 || sh.metrics.failed != 0 {
@@ -334,18 +390,6 @@ func TestFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("not a certificate", func(t *testing.T) {
-		sh, logs := newTestShadow(t, caAddr, 10)
-		addChain(t, sh, []byte("not a certificate"))
-		sh.Wait()
-		if n := sh.metrics.failures["unparsable"]; n != 1 || sh.metrics.issued != 0 {
-			t.Errorf("failures = %v and issued = %d, want one unparsable", sh.metrics.failures, sh.metrics.issued)
-		}
-		if !strings.Contains(logs.String(), "level=ERROR") {
-			t.Errorf("failure was not logged:\n%s", logs)
-		}
-	})
-
 	t.Run("too many in flight", func(t *testing.T) {
 		sh, logs := newTestShadow(t, caAddr, 1)
 		sh.inflight <- struct{}{}
@@ -380,6 +424,100 @@ func TestFailures(t *testing.T) {
 
 	if files, _ := filepath.Glob(filepath.Join(dir, "certs", "*", "*")); len(files) != 0 {
 		t.Errorf("the CA issued certificates: %q", files)
+	}
+}
+
+// TestUnverified checks that chains that don't lead to a root, or of
+// certificates that are not valid or not recent, still get an SCT, but are
+// not shadowed.
+func TestUnverified(t *testing.T) {
+	caAddr, dir := newTestCA(t)
+	names := []string{"shadow.example.com"}
+	other := newTestIssuer("Other Root")
+	// An issuer with the name of the test root, but not its key.
+	impostor := &testIssuer{cert: new(*testRoot().cert), key: other.key}
+	impostor.cert.PublicKey = &other.key.PublicKey
+	edit := func(f func(*x509.Certificate)) *x509.Certificate {
+		template := leafTemplate(names, nil)
+		f(template)
+		return template
+	}
+	for _, tt := range []struct {
+		name  string
+		chain [][]byte
+		want  string
+	}{
+		{"not a certificate", [][]byte{[]byte("not a certificate")}, "reason=outer-not-der"},
+		{"unknown root", [][]byte{other.issue(t, leafTemplate(names, nil))}, "reason=unknown-root"},
+		{"unknown root in the chain", [][]byte{other.issue(t, leafTemplate(names, nil)), other.der}, "reason=unknown-root"},
+		{"signed by another key", [][]byte{impostor.issue(t, leafTemplate(names, nil))}, "reason=bad-signature"},
+		{"self-signed", [][]byte{func() []byte {
+			template := leafTemplate(names, nil)
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return der
+		}()}, "reason=unknown-root"},
+		{"not a server certificate", [][]byte{testRoot().issue(t, edit(func(c *x509.Certificate) {
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		}))}, "reason=eku"},
+		{"expired", [][]byte{testRoot().issue(t, edit(func(c *x509.Certificate) {
+			c.NotBefore = time.Now().Add(-90 * time.Minute)
+			c.NotAfter = time.Now().Add(-time.Minute)
+		}))}, "reason=validity"},
+		{"issued more than an hour ago", [][]byte{testRoot().issue(t, edit(func(c *x509.Certificate) {
+			c.NotBefore = time.Now().Add(-2*time.Hour - time.Minute)
+		}))}, "reason=age"},
+		{"not yet valid", [][]byte{testRoot().issue(t, edit(func(c *x509.Certificate) {
+			c.NotBefore = time.Now().Add(time.Hour)
+			c.NotAfter = time.Now().Add(2 * time.Hour)
+		}))}, "reason=validity"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sh, logs := newTestShadow(t, caAddr, 10)
+			addChain(t, sh, tt.chain...)
+			sh.Wait()
+			if n := sh.metrics.failures["unverified"]; n != 1 || sh.metrics.issued != 0 {
+				t.Errorf("failures = %v and issued = %d, want one unverified", sh.metrics.failures, sh.metrics.issued)
+			}
+			for _, want := range []string{"level=ERROR", "failed to verify submitted chain", tt.want} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("logs don't include %q:\n%s", want, logs)
+				}
+			}
+		})
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, "certs", "*", "*")); len(files) != 0 {
+		t.Errorf("the CA issued certificates: %q", files)
+	}
+}
+
+func TestParseRoots(t *testing.T) {
+	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: testRoot().der})
+	other := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: newTestIssuer("Other Root").der})
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("key")})
+	garbage := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")})
+	for _, tt := range []struct {
+		name string
+		pem  []byte
+		ok   bool
+	}{
+		{"one root", root, true},
+		{"two roots", slices.Concat(root, []byte("\n"), other), true},
+		{"empty", nil, false},
+		{"not PEM", []byte("not PEM"), false},
+		{"not a certificate block", slices.Concat(root, key), false},
+		{"not a certificate", garbage, false},
+		{"trailing data", slices.Concat(root, []byte("trailing data")), false},
+	} {
+		if _, err := parseRoots(tt.pem); (err == nil) != tt.ok {
+			t.Errorf("%s: err = %v, want ok = %v", tt.name, err, tt.ok)
+		}
 	}
 }
 
