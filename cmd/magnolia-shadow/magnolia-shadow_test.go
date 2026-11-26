@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -238,7 +240,13 @@ func (i *testIssuer) issue(t *testing.T, template *x509.Certificate) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, i.cert, &key.PublicKey, i.key)
+	return i.issueFor(t, template, &key.PublicKey)
+}
+
+// issueFor returns a certificate issued from template for the public key pub.
+func (i *testIssuer) issueFor(t *testing.T, template *x509.Certificate, pub crypto.PublicKey) []byte {
+	t.Helper()
+	der, err := x509.CreateCertificate(rand.Reader, template, i.cert, pub, i.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,6 +360,9 @@ func TestIssued(t *testing.T) {
 			t.Errorf("issued certificate doesn't include %q", name)
 		}
 	}
+	if spki := parseLeaf(t, leaf).RawSubjectPublicKeyInfo; !bytes.Contains(cert, spki) {
+		t.Error("issued certificate doesn't have the public key of the submitted one")
+	}
 	rec := httptest.NewRecorder()
 	sh.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<tr><td>issued<td>1\n") {
@@ -369,6 +380,71 @@ func TestIssued(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), want+"\n") {
 			t.Errorf("metrics don't include %q", want)
 		}
+	}
+}
+
+func parseLeaf(t *testing.T, der []byte) *x509.Certificate {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// TestKeys checks that the certificates have the public key of the submitted
+// ones, whatever its type, if the profile of the CA allows it.
+func TestKeys(t *testing.T) {
+	caAddr, dir := newTestCA(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p224Key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"shadow.example.com"}
+
+	var keys [][]byte
+	for _, pub := range []crypto.PublicKey{&rsaKey.PublicKey, &p384Key.PublicKey} {
+		sh, _ := newTestShadow(t, caAddr, 10)
+		leaf := testRoot().issueFor(t, leafTemplate(names, nil), pub)
+		addChain(t, sh, leaf)
+		sh.Wait()
+		if sh.metrics.issued != 1 || sh.metrics.failed != 0 {
+			t.Fatalf("%T: issued %d and failed %d, want 1 and 0", pub, sh.metrics.issued, sh.metrics.failed)
+		}
+		keys = append(keys, parseLeaf(t, leaf).RawSubjectPublicKeyInfo)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "certs", "*", "*"))
+	if err != nil || len(files) != len(keys) {
+		t.Fatalf("certificates issued by the CA: %q, %v", files, err)
+	}
+	// The certificates are issued in order, and their files are named after
+	// their index.
+	for i, file := range files {
+		cert, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(cert, keys[i]) {
+			t.Errorf("%s doesn't have the public key of submitted certificate %d", file, i)
+		}
+	}
+
+	sh, logs := newTestShadow(t, caAddr, 10)
+	addChain(t, sh, testRoot().issueFor(t, leafTemplate(names, nil), &p224Key.PublicKey))
+	sh.Wait()
+	if n := sh.metrics.failures["badCSR"]; n != 1 || sh.metrics.issued != 0 {
+		t.Errorf("P-224: failures = %v and issued = %d, want one badCSR", sh.metrics.failures, sh.metrics.issued)
+	}
+	if !strings.Contains(logs.String(), "ECDSA curve is not P-256 or P-384") {
+		t.Errorf("logs don't include the reason:\n%s", logs)
 	}
 }
 

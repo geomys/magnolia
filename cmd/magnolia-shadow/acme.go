@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
@@ -17,18 +19,23 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/crypto/cryptobyte/asn1"
 	"golang.org/x/sync/errgroup"
 )
 
 // acmeClient is an ACME client with a single ML-DSA-44 account, for a CA that
-// validates challenges as soon as they are responded to.
+// validates challenges as soon as they are responded to, and that doesn't
+// verify the signatures of CSRs.
 type acmeClient struct {
 	hc           *http.Client
 	requests     *prometheus.HistogramVec // by endpoint and status
 	directoryURL string
 	key          *mldsa.PrivateKey
-	kid          string
-	dir          struct {
+	// csrKey signs the CSRs, in place of the keys they are for.
+	csrKey *ecdsa.PrivateKey
+	kid    string
+	dir    struct {
 		NewNonce   string `json:"newNonce"`
 		NewAccount string `json:"newAccount"`
 		NewOrder   string `json:"newOrder"`
@@ -90,6 +97,10 @@ func newACMEClient(ctx context.Context, hc *http.Client, directoryURL string, re
 	if err != nil {
 		return nil, err
 	}
+	c.csrKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
 	resp, err = c.post(ctx, "newAccount", c.dir.NewAccount, []byte(`{"termsOfServiceAgreed":true}`))
 	if err != nil {
 		return nil, fmt.Errorf("newAccount: %w", err)
@@ -102,9 +113,10 @@ func newACMEClient(ctx context.Context, hc *http.Client, directoryURL string, re
 }
 
 // issue obtains a certificate for the identifiers, which must match those of
-// the CSR template, with a new ML-DSA-44 key. It returns once the certificate
-// is issued, with its URL, without downloading it.
-func (c *acmeClient) issue(ctx context.Context, ids []identifier, template *x509.CertificateRequest) (string, error) {
+// the CSR template, and for the public key with the DER SubjectPublicKeyInfo
+// spki. It returns once the certificate is issued, with its URL, without
+// downloading it.
+func (c *acmeClient) issue(ctx context.Context, ids []identifier, template *x509.CertificateRequest, spki []byte) (string, error) {
 	var order struct {
 		Status         string   `json:"status"`
 		Authorizations []string `json:"authorizations"`
@@ -132,11 +144,7 @@ func (c *acmeClient) issue(ctx context.Context, ids []identifier, template *x509
 		return "", err
 	}
 
-	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
-	if err != nil {
-		return "", err
-	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, template, key)
+	csr, err := c.unsignedCSR(template, spki)
 	if err != nil {
 		return "", fmt.Errorf("creating CSR: %w", err)
 	}
@@ -156,6 +164,40 @@ func (c *acmeClient) issue(ctx context.Context, ids []identifier, template *x509
 		return "", fmt.Errorf("finalize: order is %q, not valid", order.Status)
 	}
 	return order.Certificate, nil
+}
+
+// unsignedCSR returns a CSR from template for the public key with the DER
+// SubjectPublicKeyInfo spki. Its private key is not available, so the CSR has
+// the signature of csrKey, which doesn't verify.
+func (c *acmeClient) unsignedCSR(template *x509.CertificateRequest, spki []byte) ([]byte, error) {
+	csr, err := x509.CreateCertificateRequest(rand.Reader, template, c.csrKey)
+	if err != nil {
+		return nil, err
+	}
+	// A CertificationRequest is a SEQUENCE of the CertificationRequestInfo,
+	// the signature algorithm, and the signature. The CertificationRequestInfo
+	// is a SEQUENCE of the version, the subject, the SubjectPublicKeyInfo, and
+	// the attributes.
+	input := cryptobyte.String(csr)
+	var request, info, version, subject, key cryptobyte.String
+	if !input.ReadASN1(&request, asn1.SEQUENCE) || !input.Empty() ||
+		!request.ReadASN1(&info, asn1.SEQUENCE) ||
+		!info.ReadASN1Element(&version, asn1.INTEGER) ||
+		!info.ReadASN1Element(&subject, asn1.SEQUENCE) ||
+		!info.ReadASN1Element(&key, asn1.SEQUENCE) {
+		return nil, errors.New("malformed CSR")
+	}
+	b := cryptobyte.NewBuilder(nil)
+	b.AddASN1(asn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		b.AddASN1(asn1.SEQUENCE, func(b *cryptobyte.Builder) {
+			b.AddBytes(version)
+			b.AddBytes(subject)
+			b.AddBytes(spki)
+			b.AddBytes(info)
+		})
+		b.AddBytes(request)
+	})
+	return b.Bytes()
 }
 
 // authorize responds to the first challenge of an authorization, and expects

@@ -5,8 +5,12 @@
 // that doesn't exist. For every submitted chain it returns an SCT, and then,
 // if the chain leads to one of the roots of the other CA and the certificate
 // was issued in the last hour, it requests from the CA, over ACME, a
-// certificate for a random ML-DSA-44 key with the identifiers of the submitted
+// certificate for the public key and the identifiers of the submitted
 // certificate.
+//
+// The CA has to be configured with its ShadowExperiment switch, to accept CSRs
+// that are not signed by the key they are for, and orders with as many
+// identifiers as the other CA allows.
 //
 // The SCTs are valid, and signed by a stable key, so that submitters that
 // verify them don't fail. They are returned before issuance is attempted, so
@@ -286,9 +290,9 @@ func (sh *shadow) handleAddChain(w http.ResponseWriter, r *http.Request) {
 // certificates issued in the last hour are.
 const maxAge = 2 * time.Hour
 
-// shadow starts the issuance of a certificate with the identifiers of the
-// first certificate of the chain certs, without waiting for it, unless there
-// are too many issuances in flight.
+// shadow starts the issuance of a certificate with the public key and the
+// identifiers of the first certificate of the chain certs, without waiting
+// for it, unless there are too many issuances in flight.
 //
 // Nothing is issued unless the chain leads to one of the roots, and the
 // certificate is valid and not older than maxAge: the CA validates nothing, so
@@ -339,7 +343,7 @@ func (sh *shadow) shadow(certs [][]byte) {
 		_, err = sh.client.issue(ctx, ids, &x509.CertificateRequest{
 			DNSNames:    cert.DNSNames,
 			IPAddresses: cert.IPAddresses,
-		})
+		}, cert.RawSubjectPublicKeyInfo)
 		elapsed := time.Since(start)
 		res := result(err)
 		sh.metrics.record(res, elapsed)
