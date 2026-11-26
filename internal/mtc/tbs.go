@@ -4,7 +4,12 @@
 package mtc
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/asn1"
 	"errors"
 	"fmt"
@@ -33,8 +38,9 @@ type Template struct {
 	// IssuedAt is the issuance time, from which the validity is computed.
 	IssuedAt time.Time
 
-	// PublicKey is the subject public key.
-	PublicKey *mldsa.PublicKey
+	// PublicKey is the subject public key, an *mldsa.PublicKey,
+	// *rsa.PublicKey, or *ecdsa.PublicKey that [CheckPublicKey] accepts.
+	PublicKey crypto.PublicKey
 
 	// DNSNames and IPAddresses are the subject alternative names, encoded
 	// in this order.
@@ -54,7 +60,7 @@ func TBSCertificate(t *Template) ([]byte, error) {
 	if t.IssuedAt.IsZero() {
 		return nil, errors.New("missing issuance time")
 	}
-	spkiAlg, err := mldsaAlgorithmIdentifier(t.PublicKey)
+	spki, err := subjectPublicKeyInfo(t.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +93,7 @@ func TBSCertificate(t *Template) ([]byte, error) {
 			b.AddASN1UTCTime(notAfter)
 		})
 		b.AddASN1(cryptobyte_asn1.SEQUENCE, func(b *cryptobyte.Builder) {}) // empty subject
-		b.AddASN1(cryptobyte_asn1.SEQUENCE, func(b *cryptobyte.Builder) {
-			b.AddBytes(spkiAlg)
-			b.AddASN1BitString(t.PublicKey.Bytes())
-		})
+		b.AddBytes(spki)
 		b.AddASN1(cryptobyte_asn1.Tag(3).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
 			b.AddASN1(cryptobyte_asn1.SEQUENCE, func(b *cryptobyte.Builder) {
 				addExtensions(b, t)
@@ -126,6 +129,63 @@ var (
 var mtcProofAlgorithmIdentifier = []byte{
 	0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x43}
 
+// CheckPublicKey returns an error if pk is not a subject public key allowed by
+// the profile in doc/profile.md: an ML-DSA-44 key, an RSA key of 2048, 3072, or
+// 4096 bits with an odd modulus and public exponent 65537, or an ECDSA P-256 or
+// P-384 key.
+func CheckPublicKey(pk crypto.PublicKey) error {
+	switch pk := pk.(type) {
+	case *mldsa.PublicKey:
+		if pk == nil {
+			return errors.New("missing public key")
+		}
+		if pk.Parameters() != mldsa.MLDSA44() {
+			return errors.New("ML-DSA key is not ML-DSA-44")
+		}
+		return nil
+	case *rsa.PublicKey:
+		if pk == nil || pk.N == nil {
+			return errors.New("missing public key")
+		}
+		if n := pk.N.BitLen(); n != 2048 && n != 3072 && n != 4096 {
+			return fmt.Errorf("RSA modulus is %d bits, not 2048, 3072, or 4096", n)
+		}
+		if pk.N.Bit(0) == 0 {
+			return errors.New("RSA modulus is even")
+		}
+		if pk.E != 65537 {
+			return fmt.Errorf("RSA public exponent is %d, not 65537", pk.E)
+		}
+		return nil
+	case *ecdsa.PublicKey:
+		if pk == nil {
+			return errors.New("missing public key")
+		}
+		switch pk.Curve {
+		case elliptic.P256(), elliptic.P384():
+			return nil
+		}
+		return errors.New("ECDSA curve is not P-256 or P-384")
+	case nil:
+		return errors.New("missing public key")
+	default:
+		return fmt.Errorf("unsupported public key type %T", pk)
+	}
+}
+
+// subjectPublicKeyInfo returns the DER encoding of the SubjectPublicKeyInfo
+// of pk, if [CheckPublicKey] accepts it.
+func subjectPublicKeyInfo(pk crypto.PublicKey) ([]byte, error) {
+	if err := CheckPublicKey(pk); err != nil {
+		return nil, err
+	}
+	// crypto/x509 encodes the AlgorithmIdentifier byte-for-byte as required by
+	// the Chrome Quantum-resistant Root Program Policy, Section 2.4.3.2, for
+	// ML-DSA keys, and by the Baseline Requirements, Section 7.1.3.1, for RSA
+	// and ECDSA keys.
+	return x509.MarshalPKIXPublicKey(pk)
+}
+
 // mldsaAlgorithmIdentifier returns the SubjectPublicKeyInfo AlgorithmIdentifier
 // for pk, byte-for-byte as required by the Chrome Quantum-resistant Root
 // Program Policy, Section 2.4.3.2.
@@ -133,19 +193,11 @@ func mldsaAlgorithmIdentifier(pk *mldsa.PublicKey) ([]byte, error) {
 	if pk == nil {
 		return nil, errors.New("missing public key")
 	}
-	var last byte
-	switch pk.Parameters() {
-	case mldsa.MLDSA44():
-		last = 0x11
-	case mldsa.MLDSA65():
-		last = 0x12
-	case mldsa.MLDSA87():
-		last = 0x13
-	default:
-		return nil, fmt.Errorf("unsupported ML-DSA parameters %v", pk.Parameters())
+	if pk.Parameters() != mldsa.MLDSA44() {
+		return nil, fmt.Errorf("ML-DSA parameters are %v, not ML-DSA-44", pk.Parameters())
 	}
 	return []byte{0x30, 0x0b, 0x06, 0x09,
-		0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, last}, nil
+		0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11}, nil
 }
 
 // addCAIDName adds the CA ID as a PKIX distinguished name, with a single

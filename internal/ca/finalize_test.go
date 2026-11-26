@@ -3,10 +3,13 @@ package ca_test
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -93,7 +96,23 @@ func TestFinalizeCSR(t *testing.T) {
 		orderURL, finalizeURL := readyOrder(t, c, "example.org", "www.example.org")
 		names := []string{"example.org", "www.example.org"}
 		certKey := c.Key("cert").Priv
-		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		p224Key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p521Key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsa1024Key, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsa2056Key, err := rsa.GenerateKey(rand.Reader, 2056)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ed25519Key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +129,12 @@ func TestFinalizeCSR(t *testing.T) {
 			csr  string
 		}{
 			{"invalid signature", base64.RawURLEncoding.EncodeToString(badSig)},
-			{"ECDSA key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, ecKey)},
+			{"P-224 key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, p224Key)},
+			{"P-521 key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, p521Key)},
+			{"RSA-1024 key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, rsa1024Key)},
+			{"RSA-2056 key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, rsa2056Key)},
+			{"Ed25519 key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, ed25519Key)},
+			{"account key", encodeCSR(t, &x509.CertificateRequest{DNSNames: names}, c.Key("account").Priv)},
 			{"common name not in SANs", encodeCSR(t, &x509.CertificateRequest{DNSNames: names,
 				Subject: pkix.Name{CommonName: "other.example.org"}}, certKey)},
 			{"IP address", encodeCSR(t, &x509.CertificateRequest{DNSNames: names,
@@ -142,6 +166,55 @@ func TestFinalizeCSR(t *testing.T) {
 		}, certKey))
 		if status := resp.JSON.(map[string]any)["status"]; status != "valid" {
 			t.Errorf("got %d %s, want valid", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+// TestFinalizeKeys checks that certificates are issued for every type of key
+// in the profile, and that they pass the post-issuance lints.
+func TestFinalizeKeys(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newReadPathTest(t)
+		keys := make(map[string]crypto.Signer)
+		mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys["ML-DSA-44"] = mldsaKey
+		for _, bits := range []int{2048, 3072, 4096} {
+			key, err := rsa.GenerateKey(rand.Reader, bits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys[fmt.Sprintf("RSA-%d", bits)] = key
+		}
+		for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+			key, err := ecdsa.GenerateKey(curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys[curve.Params().Name] = key
+		}
+		for name, key := range keys {
+			_, finalizeURL := readyOrder(t, rt.acme, "example.org")
+			resp := finalize(rt.acme, finalizeURL, encodeCSR(t, &x509.CertificateRequest{DNSNames: []string{"example.org"}}, key))
+			if resp.StatusCode != 200 {
+				t.Errorf("%s: finalize: %d %s", name, resp.StatusCode, resp.Body)
+				continue
+			}
+			_, body := rt.get(200, resp.JSON.(map[string]any)["certificate"].(string))
+			der := decodeChain(t, body, "CERTIFICATE")[0]
+			if err := rt.lint.Lint(der); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			if !key.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(cert.PublicKey) {
+				t.Errorf("%s: the certificate has a different public key", name)
+			}
 		}
 	})
 }
@@ -470,7 +543,7 @@ func TestFinalizeFiles(t *testing.T) {
 		iss, config := newTestIssuer(t)
 		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
 		logs := config.Logs
-		priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+		priv, err := mldsa.GenerateKey(mldsa.MLDSA44())
 		if err != nil {
 			t.Fatal(err)
 		}

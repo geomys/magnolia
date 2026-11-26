@@ -365,7 +365,7 @@ func TestIndexPath(t *testing.T) {
 // a subtrees file is the certificate built by mtc.Certificate, for any proof it
 // accepts.
 func FuzzProofFiles(f *testing.F) {
-	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		f.Fatal(err)
 	}

@@ -158,13 +158,11 @@ func TestPreIssuance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
-		t.Run(params.String(), func(t *testing.T) {
-			if err := l.Lint(testTBS(t, testTemplate(t, params))); err != nil {
-				t.Error(err)
-			}
-		})
-	}
+	t.Run("ML-DSA-44", func(t *testing.T) {
+		if err := l.Lint(testTBS(t, testTemplate(t, mldsa.MLDSA44()))); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestPreIssuanceFailure(t *testing.T) {
@@ -204,7 +202,7 @@ func TestStandalone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tbs := testTBS(t, testTemplate(t, mldsa.MLDSA65()))
+	tbs := testTBS(t, testTemplate(t, mldsa.MLDSA44()))
 
 	t.Run("valid", func(t *testing.T) {
 		if err := l.Lint(standaloneCert(t, tbs, mirror, ca)); err != nil {
@@ -269,7 +267,7 @@ func TestStandalone(t *testing.T) {
 
 func TestLandmark(t *testing.T) {
 	const index, start, end = 9, 0, 16
-	tbs := testTBS(t, testTemplate(t, mldsa.MLDSA87()))
+	tbs := testTBS(t, testTemplate(t, mldsa.MLDSA44()))
 	hash, proof := testProof(t, tbs, index, start, end)
 	cert := testCertificate(t, tbs, &mtc.Proof{Start: start, End: end, InclusionProof: proof})
 

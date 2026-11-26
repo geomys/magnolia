@@ -2,6 +2,7 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base32"
@@ -200,7 +201,7 @@ const uploadTimeout = 5 * time.Second
 // index of the entry.
 //
 // If it returns [lockstep.ErrPoolFull], the entry was not added to the log.
-func (iss *Issuer) issue(ctx context.Context, pub *mldsa.PublicKey, dnsNames []string, ips []netip.Addr, issuedAt time.Time, token string, evidence []byte) (int64, acmeerrors.Error) {
+func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []string, ips []netip.Addr, issuedAt time.Time, token string, evidence []byte) (int64, acmeerrors.Error) {
 	tbs, err := mtc.TBSCertificate(&mtc.Template{
 		CAID:        iss.caID,
 		IssuedAt:    issuedAt,

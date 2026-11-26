@@ -2,10 +2,17 @@ package mtc
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
+	"math/big"
 	"net/netip"
 	"slices"
 	"strings"
@@ -69,7 +76,7 @@ func TestTBSCertificateBytes(t *testing.T) {
 			"170d" + hex.EncodeToString([]byte("261114033455Z")), // notAfter
 		"3000", // subject
 		"30820532300b0609608648016503040311038205210" + "0" +
-			hex.EncodeToString(tmpl.PublicKey.Bytes()), // subjectPublicKeyInfo
+			hex.EncodeToString(tmpl.PublicKey.(*mldsa.PublicKey).Bytes()), // subjectPublicKeyInfo
 		"a3683066",
 		"300e0603551d0f0101ff0404030207 80",          // keyUsage
 		"30130603551d25040c300a06082b06010505070301", // extKeyUsage
@@ -83,11 +90,33 @@ func TestTBSCertificateBytes(t *testing.T) {
 	}
 }
 
+// testClassicalKeys returns an RSA key and an ECDSA key for each curve of the
+// profile.
+func testClassicalKeys(t *testing.T) map[string]crypto.PublicKey {
+	t.Helper()
+	keys := make(map[string]crypto.PublicKey)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys["RSA-2048"] = &rsaKey.PublicKey
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[curve.Params().Name] = &key.PublicKey
+	}
+	return keys
+}
+
 func TestTBSCertificate(t *testing.T) {
-	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
-		t.Run(params.String(), func(t *testing.T) {
+	keys := testClassicalKeys(t)
+	keys["ML-DSA-44"] = testPublicKey(t, mldsa.MLDSA44())
+	for name, key := range keys {
+		t.Run(name, func(t *testing.T) {
 			tmpl := testTemplate(t)
-			tmpl.PublicKey = testPublicKey(t, params)
+			tmpl.PublicKey = key
 			tmpl.DNSNames = []string{"example.com", "*.example.com"}
 			tmpl.IPAddresses = []netip.Addr{
 				netip.MustParseAddr("192.0.2.1"),
@@ -119,7 +148,7 @@ func TestTBSCertificate(t *testing.T) {
 				t.Errorf("NotAfter - NotBefore = %v, want 160h - 1s", got)
 			}
 
-			if !tmpl.PublicKey.Equal(cert.PublicKey) {
+			if !key.(interface{ Equal(crypto.PublicKey) bool }).Equal(cert.PublicKey) {
 				t.Errorf("PublicKey doesn't match")
 			}
 			spki, err := x509.MarshalPKIXPublicKey(tmpl.PublicKey)
@@ -174,6 +203,90 @@ func TestTBSCertificate(t *testing.T) {
 				t.Errorf("LogEntry: %v", err)
 			}
 		})
+	}
+}
+
+// TestSubjectPublicKeyInfoBytes checks the AlgorithmIdentifier of RSA and
+// ECDSA keys against the encodings of the Baseline Requirements, Section
+// 7.1.3.1.
+func TestSubjectPublicKeyInfoBytes(t *testing.T) {
+	want := map[string]string{
+		"RSA-2048": "300d06092a864886f70d0101010500",
+		"P-256":    "301306072a8648ce3d020106082a8648ce3d030107",
+		"P-384":    "301006072a8648ce3d020106052b81040022",
+	}
+	for name, key := range testClassicalKeys(t) {
+		spki, err := subjectPublicKeyInfo(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var contents, alg cryptobyte.String
+		if s := cryptobyte.String(spki); !s.ReadASN1(&contents, cryptobyte_asn1.SEQUENCE) || !s.Empty() ||
+			!contents.ReadASN1Element(&alg, cryptobyte_asn1.SEQUENCE) {
+			t.Fatalf("%s: malformed SubjectPublicKeyInfo %x", name, spki)
+		}
+		if got := hex.EncodeToString(alg); got != want[name] {
+			t.Errorf("%s: AlgorithmIdentifier = %s, want %s", name, got, want[name])
+		}
+	}
+}
+
+func TestCheckPublicKey(t *testing.T) {
+	keys := testClassicalKeys(t)
+	keys["ML-DSA-44"] = testPublicKey(t, mldsa.MLDSA44())
+	for name, key := range keys {
+		if err := CheckPublicKey(key); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	n := keys["RSA-2048"].(*rsa.PublicKey).N
+	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsa2056, err := rsa.GenerateKey(rand.Reader, 2056)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed25519Key, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]crypto.PublicKey{
+		"nil":                    nil,
+		"nil ML-DSA":             (*mldsa.PublicKey)(nil),
+		"ML-DSA-65":              testPublicKey(t, mldsa.MLDSA65()),
+		"ML-DSA-87":              testPublicKey(t, mldsa.MLDSA87()),
+		"nil RSA":                (*rsa.PublicKey)(nil),
+		"nil ECDSA":              (*ecdsa.PublicKey)(nil),
+		"RSA-1024":               &rsa1024.PublicKey,
+		"RSA-2049":               &rsa.PublicKey{N: new(big.Int).SetBit(new(big.Int).Set(n), 2048, 1), E: 65537},
+		"RSA-2056":               &rsa2056.PublicKey,
+		"RSA even modulus":       &rsa.PublicKey{N: new(big.Int).SetBit(new(big.Int).Set(n), 0, 0), E: 65537},
+		"RSA exponent 3":         &rsa.PublicKey{N: n, E: 3},
+		"RSA exponent 65539":     &rsa.PublicKey{N: n, E: 65539},
+		"P-224":                  &p224.PublicKey,
+		"P-521":                  &p521.PublicKey,
+		"Ed25519":                ed25519Key,
+		"private key by mistake": rsa1024,
+	} {
+		if err := CheckPublicKey(key); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		tmpl := testTemplate(t)
+		tmpl.PublicKey = key
+		if _, err := TBSCertificate(tmpl); err == nil {
+			t.Errorf("%s: TBSCertificate accepted it", name)
+		}
 	}
 }
 

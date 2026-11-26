@@ -2,6 +2,7 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 
 	"geomys.org/magnolia/internal/acmeerrors"
 	"geomys.org/magnolia/internal/lockstep"
+	"geomys.org/magnolia/internal/mtc"
 )
 
 func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeerrors.Error) {
@@ -85,10 +87,10 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 		WithHeader("Location", ca.orderURL(ord)), nil
 }
 
-// verifyCSR checks that the base64url-encoded CSR is validly signed by an
-// ML-DSA key other than the account key, and requests exactly the order's
-// identifiers. It returns the CSR's public key.
-func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (*mldsa.PublicKey, acmeerrors.Error) {
+// verifyCSR checks that the base64url-encoded CSR is validly signed by a key
+// that the profile allows, other than the account key, and requests exactly
+// the order's identifiers. It returns the CSR's public key.
+func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (crypto.PublicKey, acmeerrors.Error) {
 	der, err := base64.RawURLEncoding.Strict().DecodeString(b64)
 	// The decoder ignores CR and LF, even in strict mode.
 	if err != nil || len(b64) != base64.RawURLEncoding.EncodedLen(len(der)) {
@@ -101,11 +103,10 @@ func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (*mldsa.Publ
 	if err := csr.CheckSignature(); err != nil {
 		return nil, acmeerrors.New("badCSR", 400, "invalid CSR signature: %w", err)
 	}
-	pub, ok := csr.PublicKey.(*mldsa.PublicKey)
-	if !ok {
-		return nil, acmeerrors.New("badCSR", 400, "CSR public key is not ML-DSA")
+	if err := mtc.CheckPublicKey(csr.PublicKey); err != nil {
+		return nil, acmeerrors.New("badCSR", 400, "CSR public key is not acceptable: %w", err)
 	}
-	if pub.Equal(accountKey) {
+	if accountKey.Equal(csr.PublicKey) {
 		return nil, acmeerrors.New("badCSR", 400, "CSR public key must not be the account key")
 	}
 	if len(csr.EmailAddresses) != 0 || len(csr.URIs) != 0 {
@@ -128,5 +129,5 @@ func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (*mldsa.Publ
 	if !slices.Equal(got, want) {
 		return nil, acmeerrors.New("badCSR", 400, "CSR identifiers %v don't match the order identifiers %v", got, want)
 	}
-	return pub, nil
+	return csr.PublicKey, nil
 }

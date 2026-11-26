@@ -19,7 +19,7 @@ and draft-ietf-plants-merkle-tree-certs-07. Where they disagree, CQRP wins.
 | `notBefore` | Issuance time minus one hour, truncated to the second, as UTCTime |
 | `notAfter` | `notBefore` + 160h − 1s, as UTCTime |
 | `subject` | Empty |
-| `subjectPublicKeyInfo` | ML-DSA-44, ML-DSA-65, or ML-DSA-87 |
+| `subjectPublicKeyInfo` | ML-DSA-44, RSA, or ECDSA P-256 or P-384 |
 | `issuerUniqueID`, `subjectUniqueID` | Absent |
 | `signatureAlgorithm` | Same as `signature` |
 | `signatureValue` | The MTCProof |
@@ -29,9 +29,12 @@ For example, for CA ID `66252.1` the issuer has one attribute, of type
 `66252.1`, encoded as `0d 04 84 85 4c 01`. The same four bytes `84 85 4c 01`, the
 CA ID's binary representation, are the authority key identifier.
 
-The ML-DSA AlgorithmIdentifier is exactly `300b06096086480165030403` followed by
-`11`, `12`, or `13`. There are no parameters, and HashML-DSA is not accepted.
-Other key types may be added later.
+The ML-DSA-44 AlgorithmIdentifier is exactly `300b0609608648016503040311`. There
+are no parameters, and HashML-DSA is not accepted.
+
+RSA and ECDSA keys follow the BRs, with the AlgorithmIdentifiers of §7.1.3.1,
+and further restrictions: an RSA modulus is odd and 2048, 3072, or 4096 bits
+long, the public exponent is 65537, and P-521 is not accepted.
 
 ## Extensions
 
@@ -80,8 +83,8 @@ with that subject key identifier. Boulder ends up with the same value.
 there is no common name and the SAN extension is critical (RFC 5280
 §4.2.1.6).
 
-**Key usage.** RFC 9881 allows `digitalSignature` for ML-DSA keys. The BRs only
-define key usage tables for RSA and ECDSA, but recommend the extension.
+**Key usage.** `digitalSignature` on its own is allowed for RSA and ECDSA keys
+by the BRs' key usage tables, and for ML-DSA keys by RFC 9881.
 
 ## Subject alternative names
 
