@@ -32,7 +32,8 @@ type readPathTest struct {
 	acme   *acmetest.Client
 	lint   *lint.Linter
 
-	caVerifier *torchwood.CosignatureVerifier
+	caVerifier       *torchwood.CosignatureVerifier
+	evidenceVerifier *torchwood.CosignatureVerifier
 }
 
 // newReadPathTest must be called inside a synctest bubble.
@@ -77,8 +78,9 @@ func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest
 	}
 	return &readPathTest{
 		t: t, dir: dir, rp: rp, client: srv.Client(), lint: linter,
-		caVerifier: config.Logs.IssuanceVerifiers[0],
-		acme:       acmetest.NewClient(t, srv.Client(), directoryURL),
+		caVerifier:       config.Logs.IssuanceVerifiers[0],
+		evidenceVerifier: config.Logs.EvidenceVerifiers[0],
+		acme:             acmetest.NewClient(t, srv.Client(), directoryURL),
 	}
 }
 

@@ -26,10 +26,11 @@ const (
 
 // testDir is the local directory of an issuer, filled in by the test.
 type testDir struct {
-	t      *testing.T
-	dir    string
-	config *prune.Config
-	ca     *torchwood.CosignatureSigner
+	t        *testing.T
+	dir      string
+	config   *prune.Config
+	ca       *torchwood.CosignatureSigner
+	evidence *torchwood.CosignatureSigner
 }
 
 // newTestDir returns an empty local directory. Its logs have no checkpoints.
@@ -41,12 +42,18 @@ func newTestDir(t *testing.T) *testDir {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	d := &testDir{t: t, dir: dir, ca: newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.1")}
+	d := &testDir{
+		t: t, dir: dir,
+		ca:       newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.1"),
+		evidence: newTestSigner(t, testEvidenceOrigin),
+	}
 	d.config = &prune.Config{
-		Root:           root,
-		Logger:         slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelError})),
-		IssuanceOrigin: testIssuanceOrigin,
-		CAVerifier:     d.ca.Verifier(),
+		Root:             root,
+		Logger:           slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelError})),
+		IssuanceOrigin:   testIssuanceOrigin,
+		CAVerifier:       d.ca.Verifier(),
+		EvidenceOrigin:   testEvidenceOrigin,
+		EvidenceVerifier: d.evidence.Verifier(),
 	}
 	return d
 }
@@ -320,5 +327,72 @@ func TestCertificatesClock(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.expect("certs/")
+	})
+}
+
+func TestPartials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDir(t)
+		// The tree has 1001 full tiles of entries, and a partial one.
+		d.sign(1001*256 + 100)
+		d.signLog("evidence", testEvidenceOrigin, d.evidence, 256+100)
+		kept := []string{
+			"issuance/tile/0/000",
+			"issuance/tile/0/001",
+			"issuance/tile/0/x001/000",
+			"issuance/tile/entries/000",
+			"issuance/tile/1/000",
+			// Partial tiles without a full tile.
+			"issuance/tile/0/002.p/7",
+			"issuance/tile/1/003.p/233",
+			"issuance/tile/2/000.p/3",
+			"issuance/tile/entries/x001/001.p/100",
+			// A full tile past the size of the tree.
+			"issuance/tile/0/x001/001",
+			"issuance/tile/0/x001/001.p/100",
+			// The other log, which is smaller.
+			"evidence/tile/0/000",
+			"evidence/tile/0/000.p/5",
+			"evidence/tile/0/001",
+			"evidence/tile/0/001.p/100",
+			// Not tiles.
+			"subtrees/001-2",
+			"certs/2000-01-01/tbs/001-AAAAAAAA",
+		}
+		d.write(kept...)
+		d.write(
+			"issuance/tile/0/000.p/1",
+			"issuance/tile/0/000.p/255",
+			"issuance/tile/0/001.p/3",
+			"issuance/tile/0/x001/000.p/9",
+			"issuance/tile/entries/000.p/1",
+			"issuance/tile/1/000.p/1",
+		)
+
+		st, err := prune.IssuancePartials(t.Context(), d.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.expect(kept...)
+		if st.Files != 6 || st.Dirs != 5 {
+			t.Errorf("removed %+v", st)
+		}
+
+		st, err = prune.EvidencePartials(t.Context(), d.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Files != 1 || st.Dirs != 1 {
+			t.Errorf("removed %+v", st)
+		}
+		kept = slices.DeleteFunc(kept, func(name string) bool { return name == "evidence/tile/0/000.p/5" })
+		d.expect(kept...)
+
+		// A full tile where a partial one should be is not removed.
+		d.write("issuance/tile/0/001.p/256")
+		if _, err := prune.IssuancePartials(t.Context(), d.config); err == nil {
+			t.Error("full tile in a partial tile directory is not an error")
+		}
+		d.expect(append(kept, "issuance/tile/0/001.p/256")...)
 	})
 }

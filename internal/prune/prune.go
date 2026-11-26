@@ -1,5 +1,6 @@
 // Package prune deletes the files in the local directory of an issuer that
-// are not needed anymore: the certificates that expired.
+// are not needed anymore: the certificates that expired, and the partial tiles
+// of the logs.
 //
 // The layout of the local directory is described in doc/urls.md.
 package prune
@@ -26,10 +27,13 @@ type Config struct {
 
 	Logger *slog.Logger
 
-	// IssuanceOrigin is the origin of the issuance log, and CAVerifier is the
-	// verifier of the CA cosigner, which signs its checkpoint.
-	IssuanceOrigin string
-	CAVerifier     *torchwood.CosignatureVerifier
+	// IssuanceOrigin and EvidenceOrigin are the origins of the logs, and
+	// CAVerifier and EvidenceVerifier are the verifiers of the CA cosigner
+	// and of the evidence log, which sign their checkpoints.
+	IssuanceOrigin   string
+	CAVerifier       *torchwood.CosignatureVerifier
+	EvidenceOrigin   string
+	EvidenceVerifier *torchwood.CosignatureVerifier
 }
 
 // Stats is what a run removed.

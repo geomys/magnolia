@@ -25,14 +25,16 @@ func (rt *readPathTest) prune() prune.Stats {
 	}
 	defer root.Close()
 	c := &prune.Config{
-		Root:           root,
-		Logger:         slog.New(slog.NewTextHandler(rt.t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn})),
-		IssuanceOrigin: testIssuanceOrigin,
-		CAVerifier:     rt.caVerifier,
+		Root:             root,
+		Logger:           slog.New(slog.NewTextHandler(rt.t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn})),
+		IssuanceOrigin:   testIssuanceOrigin,
+		CAVerifier:       rt.caVerifier,
+		EvidenceOrigin:   testEvidenceOrigin,
+		EvidenceVerifier: rt.evidenceVerifier,
 	}
 	var total prune.Stats
 	for _, f := range []func(context.Context, *prune.Config) (prune.Stats, error){
-		prune.Certificates,
+		prune.Certificates, prune.IssuancePartials, prune.EvidencePartials,
 	} {
 		st, err := f(rt.t.Context(), c)
 		if err != nil {
