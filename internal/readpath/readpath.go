@@ -297,7 +297,15 @@ func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	date := r.PathValue("date")
-	if t, err := time.Parse(time.DateOnly, date); err != nil || t.Format(time.DateOnly) != date {
+	day, perr := time.Parse(time.DateOnly, date)
+	if perr != nil || day.Format(time.DateOnly) != date {
+		writeError(w, errCertificateNotFound)
+		return
+	}
+	// <date> is the notAfter UTC date of the certificate, so the certificate
+	// expired by the end of it. Expired certificates are not served, whether
+	// or not their files are still there.
+	if !time.Now().Before(day.AddDate(0, 0, 1)) {
 		writeError(w, errCertificateNotFound)
 		return
 	}

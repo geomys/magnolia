@@ -29,8 +29,8 @@ example.
 ## Read path
 
 The `1` path component is the log number. `<date>` is the certificate's
-`notAfter` UTC date as `YYYY-MM-DD`. `<start>` is split into groups of three
-digits, like `<N>`.
+`notAfter` UTC date as `YYYY-MM-DD`, after which the certificate URLs return
+404. `<start>` is split into groups of three digits, like `<N>`.
 
 | URL                                                                              | Description |
 | ---                                                                              | ---         |

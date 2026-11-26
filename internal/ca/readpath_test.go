@@ -38,8 +38,16 @@ type readPathTest struct {
 // newReadPathTest must be called inside a synctest bubble.
 func newReadPathTest(t *testing.T) *readPathTest {
 	t.Helper()
+	return newReadPathTestWithPeriod(t, testSequencingPeriod)
+}
+
+// newReadPathTestWithPeriod is like newReadPathTest, but the issuer sequences
+// its logs every period.
+func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest {
+	t.Helper()
 	dir := t.TempDir()
 	config := newTestIssuerConfigIn(t, dir)
+	config.SequencingPeriod = period
 	iss := startTestIssuer(t, config)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -278,6 +286,40 @@ func TestReadPathCertificate(t *testing.T) {
 		if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
 			t.Errorf("404 Content-Type is %q", ct)
 		}
+	})
+}
+
+func TestReadPathCertificateExpired(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Empty pools are sequenced too, and the test runs for days.
+		rt := newReadPathTestWithPeriod(t, 12*time.Hour)
+		certURL := rt.issue("example.org")
+		_, body := rt.get(200, certURL)
+		cert, err := x509.ParseCertificate(decodeChain(t, body, "CERTIFICATE")[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The certificate is served until the end of the day it expires on,
+		// which is the date in its URL.
+		midnight := cert.NotAfter.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+		if date := midnight.AddDate(0, 0, -1).Format(time.DateOnly); !strings.Contains(certURL, "/"+date+"/") {
+			t.Fatalf("certificate URL %s doesn't have date %s", certURL, date)
+		}
+		time.Sleep(time.Until(midnight) - time.Second)
+		rt.get(200, certURL)
+		time.Sleep(time.Second)
+		resp, _ := rt.get(404, certURL)
+		if ct := resp.Header.Get("Content-Type"); ct != "application/problem+json" {
+			t.Errorf("404 Content-Type is %q", ct)
+		}
+		if resp, body := rt.do("POST", certURL, "Content-Type", "application/jose+json"); resp.StatusCode != 404 {
+			t.Errorf("POST: got %d %s, want 404", resp.StatusCode, body)
+		}
+
+		// The files of the certificate, which has index 1, are still there.
+		date, id, _ := strings.Cut(strings.TrimPrefix(certURL, testReadPrefix+"/certificate/1/"), "/")
+		rt.readFile("certs/" + date + "/tbs/00" + id)
 	})
 }
 
