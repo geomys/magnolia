@@ -112,8 +112,8 @@ lints are ignored because they don't apply to MTCs or to this profile:
 
 - `e_signature_algorithm_not_supported`: `id-alg-mtcProof` is not a BRs
   signature algorithm, but CQRP allows it.
-- `e_algorithm_identifier_improper_encoding`: the BRs only list RSA and ECDSA
-  key encodings, but CQRP allows ML-DSA.
+- `e_algorithm_identifier_improper_encoding`, for ML-DSA-44 keys only: the BRs
+  only list RSA and ECDSA key encodings, but CQRP allows ML-DSA.
 - `e_sub_cert_aia_missing`: AIA is a SHOULD since SC-104.
 - `w_sub_cert_aia_does_not_contain_issuing_ca_url`: same.
 - `w_ext_subject_key_identifier_missing_sub_cert`: the BRs don't recommend it.

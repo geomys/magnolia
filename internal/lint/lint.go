@@ -25,8 +25,6 @@ import (
 var ignored = map[string]bool{
 	// id-alg-mtcProof is not a BRs signature algorithm, but CQRP allows it.
 	"e_signature_algorithm_not_supported": true,
-	// The BRs only list RSA and ECDSA key encodings, but CQRP allows ML-DSA.
-	"e_algorithm_identifier_improper_encoding": true,
 	// AIA is a SHOULD since SC-104.
 	"e_sub_cert_aia_missing": true,
 	// AIA is a SHOULD since SC-104.
@@ -35,6 +33,17 @@ var ignored = map[string]bool{
 	"w_ext_subject_key_identifier_missing_sub_cert": true,
 	// MTCs have no SCTs.
 	"n_ct_sct_policy_count_unsatisfied": true,
+}
+
+// ignoredForMLDSA are ignored for certificates with an ML-DSA-44 subject key.
+var ignoredForMLDSA = map[string]bool{
+	// The BRs only list RSA and ECDSA key encodings, but CQRP allows ML-DSA.
+	"e_algorithm_identifier_improper_encoding": true,
+}
+
+// hasMLDSAKey reports whether the subject public key of cert is ML-DSA-44.
+func hasMLDSAKey(cert *zx509.Certificate) bool {
+	return cert.PublicKeyAlgorithmOID.String() == "2.16.840.1.101.3.4.3.17"
 }
 
 // A Linter lints certificates with zlint, skipping the lints listed in
@@ -199,6 +208,9 @@ func (l *Linter) Lint(der []byte) error {
 	for name, r := range rs.Results {
 		switch r.Status {
 		case zlintlint.Pass, zlintlint.NA, zlintlint.NE:
+			continue
+		}
+		if ignoredForMLDSA[name] && hasMLDSAKey(cert) {
 			continue
 		}
 		failed = append(failed, Result{Name: name, Status: r.Status.String(), Details: r.Details})

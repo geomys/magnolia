@@ -1,7 +1,14 @@
 package lint
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,6 +18,10 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/mtc"
+	zx509 "github.com/zmap/zcrypto/x509"
+	zlintlint "github.com/zmap/zlint/v3/lint"
+	"golang.org/x/crypto/cryptobyte"
+	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
 	"golang.org/x/mod/sumdb/tlog"
 )
 
@@ -163,6 +174,106 @@ func TestPreIssuance(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	for name, key := range testClassicalKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			tmpl := testTemplate(t, mldsa.MLDSA44())
+			tmpl.PublicKey = key
+			if err := l.Lint(testTBS(t, tmpl)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// testClassicalKeys returns RSA keys and an ECDSA key for each curve of the
+// profile.
+func testClassicalKeys(t *testing.T) map[string]crypto.PublicKey {
+	t.Helper()
+	keys := make(map[string]crypto.PublicKey)
+	for _, bits := range []int{2048, 3072} {
+		key, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[fmt.Sprintf("RSA-%d", bits)] = &key.PublicKey
+	}
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[curve.Params().Name] = &key.PublicKey
+	}
+	return keys
+}
+
+// TestKeyEncodingLint checks that the lint for the encoding of the subject
+// public key algorithm is only ignored for ML-DSA-44 keys.
+func TestKeyEncodingLint(t *testing.T) {
+	const name = "e_algorithm_identifier_improper_encoding"
+	for lint := range ignoredForMLDSA {
+		registered := slices.Contains(zlintlint.GlobalRegistry().Names(), lint)
+		if !registered || ignored[lint] {
+			t.Fatalf("%s: registered = %v, always ignored = %v", lint, registered, ignored[lint])
+		}
+	}
+	if !ignoredForMLDSA[name] {
+		t.Fatalf("%s is not ignored for ML-DSA-44 keys", name)
+	}
+	parse := func(tmpl *mtc.Template) *zx509.Certificate {
+		der, err := mtc.Certificate(testTBS(t, tmpl), mtc.PlaceholderProof())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := zx509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	if !hasMLDSAKey(parse(testTemplate(t, mldsa.MLDSA44()))) {
+		t.Error("ML-DSA-44 key is not recognized")
+	}
+	for name, key := range testClassicalKeys(t) {
+		tmpl := testTemplate(t, mldsa.MLDSA44())
+		tmpl.PublicKey = key
+		if hasMLDSAKey(parse(tmpl)) {
+			t.Errorf("%s key is recognized as ML-DSA-44", name)
+		}
+	}
+
+	// mtc.TBSCertificate doesn't encode other ML-DSA parameter sets, so swap
+	// the SubjectPublicKeyInfo of an ML-DSA-44 key for an ML-DSA-65 one.
+	l, err := PreIssuance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := testTemplate(t, mldsa.MLDSA44())
+	spki44, err := x509.MarshalPKIXPublicKey(tmpl.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki65, err := x509.MarshalPKIXPublicKey(key65.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields cryptobyte.String
+	if tbs := cryptobyte.String(testTBS(t, tmpl)); !tbs.ReadASN1(&fields, cryptobyte_asn1.SEQUENCE) ||
+		bytes.Count(fields, spki44) != 1 {
+		t.Fatal("SubjectPublicKeyInfo not found once in the TBSCertificate")
+	}
+	b := cryptobyte.NewBuilder(nil)
+	b.AddASN1(cryptobyte_asn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		b.AddBytes(bytes.Replace(fields, spki44, spki65, 1))
+	})
+	names := failedLints(t, l.Lint(b.BytesOrPanic()))
+	if !slices.Equal(names, []string{name}) {
+		t.Errorf("failed lints for an ML-DSA-65 key are %v, want %s", names, name)
+	}
 }
 
 func TestPreIssuanceFailure(t *testing.T) {
