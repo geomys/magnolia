@@ -1,0 +1,324 @@
+package prune_test
+
+import (
+	"crypto/mldsa"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"filippo.io/torchwood"
+	"geomys.org/magnolia/internal/prune"
+	"golang.org/x/mod/sumdb/note"
+	"golang.org/x/mod/sumdb/tlog"
+)
+
+const (
+	testIssuanceOrigin = "oid/1.3.6.1.4.1.66252.99999.1.0.1"
+	testEvidenceOrigin = "magnolia.test/evidence"
+)
+
+// testDir is the local directory of an issuer, filled in by the test.
+type testDir struct {
+	t      *testing.T
+	dir    string
+	config *prune.Config
+	ca     *torchwood.CosignatureSigner
+}
+
+// newTestDir returns an empty local directory. Its logs have no checkpoints.
+func newTestDir(t *testing.T) *testDir {
+	t.Helper()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	d := &testDir{t: t, dir: dir, ca: newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.1")}
+	d.config = &prune.Config{
+		Root:           root,
+		Logger:         slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelError})),
+		IssuanceOrigin: testIssuanceOrigin,
+		CAVerifier:     d.ca.Verifier(),
+	}
+	return d
+}
+
+func newTestSigner(t *testing.T, name string) *torchwood.CosignatureSigner {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := torchwood.NewCosignatureSigner(name, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// sign writes the checkpoint of the issuance log, signed now by the CA
+// cosigner, for a tree of the given size.
+func (d *testDir) sign(size int64) {
+	d.t.Helper()
+	d.signLog("issuance", testIssuanceOrigin, d.ca, size)
+}
+
+func (d *testDir) signLog(log, origin string, signer note.Signer, size int64) {
+	d.t.Helper()
+	checkpoint := torchwood.Checkpoint{Origin: origin, Tree: tlog.Tree{N: size}}
+	signed, err := note.Sign(&note.Note{Text: checkpoint.String()}, signer)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	path := filepath.Join(d.dir, log, "checkpoint")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, signed, 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// write creates the named files, read-only like the ones of magnolia-ca, and
+// the named directories, which have a trailing slash.
+func (d *testDir) write(names ...string) {
+	d.t.Helper()
+	for _, name := range names {
+		path := filepath.Join(d.dir, filepath.FromSlash(name))
+		if strings.HasSuffix(name, "/") {
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				d.t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			d.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("contents"), 0o444); err != nil {
+			d.t.Fatal(err)
+		}
+	}
+}
+
+// files returns the files and the empty directories in the local directory,
+// except for the checkpoints. Directories have a trailing slash.
+func (d *testDir) files() []string {
+	d.t.Helper()
+	var names []string
+	err := filepath.WalkDir(d.dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(d.dir, path)
+		if err != nil {
+			return err
+		}
+		name = filepath.ToSlash(name)
+		if e.IsDir() {
+			entries, err := os.ReadDir(path)
+			if err != nil {
+				return err
+			}
+			if len(entries) == 0 {
+				names = append(names, name+"/")
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, "/checkpoint") {
+			names = append(names, name)
+		}
+		return nil
+	})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return names
+}
+
+// expect fails the test if the local directory doesn't hold exactly the named
+// files and empty directories.
+func (d *testDir) expect(want ...string) {
+	d.t.Helper()
+	got := d.files()
+	slices.Sort(want)
+	for _, name := range got {
+		if !slices.Contains(want, name) {
+			d.t.Errorf("%s was not removed", name)
+		}
+	}
+	for _, name := range want {
+		if !slices.Contains(got, name) {
+			d.t.Errorf("%s was removed", name)
+		}
+	}
+}
+
+// sleepUntil sleeps until the given time of the given day of January 2000,
+// the month in which synctest bubbles start.
+func sleepUntil(day int, clock time.Duration) {
+	time.Sleep(time.Until(time.Date(2000, 1, day, 0, 0, 0, 0, time.UTC).Add(clock)))
+}
+
+func TestCertificates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDir(t)
+		sleepUntil(10, 12*time.Hour)
+		d.sign(2_000_000)
+		kept := []string{
+			// Certificates that expired less than a day before today.
+			"certs/2000-01-09/tbs/001-AAAAAAAA",
+			"certs/2000-01-09/standalone/001-AAAAAAAA",
+			"certs/2000-01-10/tbs/002-AAAAAAAA",
+			"certs/2000-01-17/tbs/x001/x234/567-AAAAAAAA",
+			// Not dates.
+			"certs/lost+found/001-AAAAAAAA",
+			"certs/2000-1-07/tbs/001-AAAAAAAA",
+			"certs/20000107/tbs/001-AAAAAAAA",
+			"certs/2000-01-07.bak/tbs/001-AAAAAAAA",
+			"certs/2000-01-07x",
+			// Not certificates.
+			"subtrees/001-2",
+			"issuance/tile/0/000.p/1",
+		}
+		d.write(kept...)
+		d.write(
+			"certs/2000-01-08/tbs/001-AAAAAAAA",
+			"certs/2000-01-07/tbs/001-AAAAAAAA",
+			"certs/2000-01-07/tbs/001-BBBBBBBB",
+			"certs/2000-01-07/tbs/x001/000-CCCCCCCC",
+			"certs/2000-01-07/tbs/x001/x234/567-DDDDDDDD",
+			"certs/2000-01-07/tbs/x001/x234/.567-DDDDDDDD4057926228",
+			"certs/2000-01-07/standalone/001-AAAAAAAA",
+			"certs/2000-01-07/standalone/x001/x234/567-DDDDDDDD",
+			"certs/2000-01-07/landmark/x001/x234/567-DDDDDDDD",
+			"certs/1999-12-31/tbs/001-22227777",
+		)
+
+		st, err := prune.Certificates(t.Context(), d.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.expect(kept...)
+		if st.Files != 10 || st.Dirs != 14 || st.Bytes != 10*int64(len("contents")) {
+			t.Errorf("removed %+v", st)
+		}
+
+		// There is nothing left to remove.
+		st, err = prune.Certificates(t.Context(), d.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.expect(kept...)
+		if st != (prune.Stats{}) {
+			t.Errorf("removed %+v", st)
+		}
+	})
+}
+
+func TestCertificatesUnexpected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDir(t)
+		sleepUntil(10, 12*time.Hour)
+		d.sign(2_000_000)
+		kept := []string{
+			// Nothing is removed from a directory with an unexpected entry.
+			"certs/2000-01-03/tbs/001-AAAAAAAA",
+			"certs/2000-01-03/tiles/001-AAAAAAAA",
+			"certs/2000-01-04/tbs/001-AAAAAAAA",
+			"certs/2000-01-04/README",
+			// Files are removed in order until the unexpected one.
+			"certs/2000-01-05/tbs/x001/README",
+			"certs/2000-01-05/tbs/x001/x234/567-AAAAAAAA",
+			"certs/2000-01-06/tbs/001-aaaaaaaa",
+			"certs/2000-01-06/tbs/002-AAAAAAAA",
+			"certs/2000-01-07/tbs/001-AAAAAAA",
+			"certs/2000-01-07/tbs/x01/001-AAAAAAAA",
+			"certs/2000-01-08/tbs/.001-AAAAAAAA.swp",
+		}
+		d.write(kept...)
+		d.write(
+			"certs/2000-01-02/tbs/001-AAAAAAAA",
+			"certs/2000-01-05/tbs/001-AAAAAAAA",
+			"certs/2000-01-05/standalone/001-AAAAAAAA",
+			"certs/2000-01-05/tbs/x001/000-AAAAAAAA",
+		)
+		// A directory where a file should be.
+		if err := os.MkdirAll(filepath.Join(d.dir, "certs/2000-01-01/tbs/001-AAAAAAAA"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, "certs/2000-01-01/tbs/001-AAAAAAAA/")
+
+		_, err := prune.Certificates(t.Context(), d.config)
+		if err == nil {
+			t.Fatal("unexpected entries are not an error")
+		}
+		for _, date := range []string{"01", "03", "04", "05", "06", "07", "08"} {
+			if !strings.Contains(err.Error(), "certs/2000-01-"+date) {
+				t.Errorf("error doesn't mention 2000-01-%s: %v", date, err)
+			}
+		}
+		d.expect(kept...)
+	})
+}
+
+func TestCertificatesMissing(t *testing.T) {
+	// A local directory without certs is not one that was pruned.
+	d := newTestDir(t)
+	d.sign(2)
+	if _, err := prune.Certificates(t.Context(), d.config); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing certs: %v", err)
+	}
+}
+
+func TestCertificatesClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDir(t)
+		files := []string{"certs/2000-01-05/tbs/001-AAAAAAAA"}
+		d.write(files...)
+
+		// Without a checkpoint, there is no telling the time.
+		if _, err := prune.Certificates(t.Context(), d.config); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("missing checkpoint: %v", err)
+		}
+		d.sign(2)
+		sleepUntil(20, 0)
+		d.expect(files...)
+
+		// The checkpoint is from before the certificates expired, so they are
+		// kept, however much later it is.
+		st, err := prune.Certificates(t.Context(), d.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st != (prune.Stats{}) {
+			t.Errorf("removed %+v", st)
+		}
+		d.expect(files...)
+
+		// A checkpoint from the wrong log, or signed by the wrong key, is not
+		// one to go by.
+		d.signLog("issuance", testEvidenceOrigin, d.ca, 2)
+		if _, err := prune.Certificates(t.Context(), d.config); err == nil {
+			t.Error("checkpoint of the wrong log is not an error")
+		}
+		d.signLog("issuance", testIssuanceOrigin, newTestSigner(t, d.ca.Name()), 2)
+		if _, err := prune.Certificates(t.Context(), d.config); err == nil {
+			t.Error("checkpoint signed by the wrong key is not an error")
+		}
+		d.expect(files...)
+
+		d.sign(2)
+		if _, err := prune.Certificates(t.Context(), d.config); err != nil {
+			t.Fatal(err)
+		}
+		d.expect("certs/")
+	})
+}
