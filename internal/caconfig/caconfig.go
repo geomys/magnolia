@@ -67,9 +67,12 @@ type Config struct {
 	// registries are cached. It will be created if it doesn't already exist.
 	NameLists string
 
-	// NoNameLimit disables the limit of 10 identifiers per order.
-	// It is meant for experiments.
-	NoNameLimit bool
+	// ShadowExperiment relaxes the CA for the shadow issuance experiment, see
+	// cmd/magnolia-shadow: orders are not limited to 10 identifiers, and the
+	// signatures of CSRs are not verified, so that certificates can be
+	// requested for keys the client doesn't hold. It must not be set
+	// otherwise.
+	ShadowExperiment bool
 
 	Issuer IssuerConfig
 }

@@ -36,7 +36,7 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 	if err != nil {
 		return nil, err
 	}
-	pub, err := verifyCSR(ord, req.CSR, acct.key)
+	pub, err := verifyCSR(ord, req.CSR, acct.key, !ca.shadowExperiment)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +87,12 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 		WithHeader("Location", ca.orderURL(ord)), nil
 }
 
-// verifyCSR checks that the base64url-encoded CSR is validly signed by a key
-// that the profile allows, other than the account key, and requests exactly
-// the order's identifiers. It returns the CSR's public key.
-func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (crypto.PublicKey, acmeerrors.Error) {
+// verifyCSR checks that the base64url-encoded CSR is for a key that the
+// profile allows, other than the account key, and requests exactly the order's
+// identifiers. It returns the CSR's public key.
+//
+// If checkSignature is set, the CSR must be validly signed by its key.
+func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey, checkSignature bool) (crypto.PublicKey, acmeerrors.Error) {
 	der, err := base64.RawURLEncoding.Strict().DecodeString(b64)
 	// The decoder ignores CR and LF, even in strict mode.
 	if err != nil || len(b64) != base64.RawURLEncoding.EncodedLen(len(der)) {
@@ -100,8 +102,10 @@ func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey) (crypto.Publ
 	if err != nil {
 		return nil, acmeerrors.New("badCSR", 400, "couldn't parse CSR: %w", err)
 	}
-	if err := csr.CheckSignature(); err != nil {
-		return nil, acmeerrors.New("badCSR", 400, "invalid CSR signature: %w", err)
+	if checkSignature {
+		if err := csr.CheckSignature(); err != nil {
+			return nil, acmeerrors.New("badCSR", 400, "invalid CSR signature: %w", err)
+		}
 	}
 	if err := mtc.CheckPublicKey(csr.PublicKey); err != nil {
 		return nil, acmeerrors.New("badCSR", 400, "CSR public key is not acceptable: %w", err)

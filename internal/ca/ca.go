@@ -24,23 +24,23 @@ import (
 type CA struct {
 	// writePrefix is the absolute URL prefix of the ACME endpoints, without a
 	// trailing slash, such as "https://acme.example.com".
-	writePrefix *url.URL
-	nonceIssuer *nonce.Issuer
-	nonceSpent  *nonce.Spent
-	accounts    *accountStore
-	orders      sync.Map // id string => *[order]
-	issuer      *Issuer
-	names       *namelists.Lists
-	noNameLimit bool
+	writePrefix      *url.URL
+	nonceIssuer      *nonce.Issuer
+	nonceSpent       *nonce.Spent
+	accounts         *accountStore
+	orders           sync.Map // id string => *[order]
+	issuer           *Issuer
+	names            *namelists.Lists
+	shadowExperiment bool
 }
 
 type Config struct {
-	WritePrefix string           // e.g. "https://acme.example.com"
-	NonceKey    []byte           // 32 bytes
-	Accounts    string           // SQLite database path, created with [CreateAccounts]
-	Issuer      *Issuer          // MTC CA, must run [Issuer.RunSequencer] separately
-	Names       *namelists.Lists // must run [namelists.Lists.Run] separately
-	NoNameLimit bool             // disable the 10-identifier limit per order
+	WritePrefix      string           // e.g. "https://acme.example.com"
+	NonceKey         []byte           // 32 bytes
+	Accounts         string           // SQLite database path, created with [CreateAccounts]
+	Issuer           *Issuer          // MTC CA, must run [Issuer.RunSequencer] separately
+	Names            *namelists.Lists // must run [namelists.Lists.Run] separately
+	ShadowExperiment bool             // disable the 10-identifier limit per order and the CSR signature check
 }
 
 func New(config Config) (*CA, error) {
@@ -63,13 +63,13 @@ func New(config Config) (*CA, error) {
 		return nil, err
 	}
 	return &CA{
-		writePrefix: u,
-		nonceIssuer: issuer,
-		nonceSpent:  nonce.NewSpent(issuer, 300_000),
-		accounts:    accounts,
-		issuer:      config.Issuer,
-		names:       config.Names,
-		noNameLimit: config.NoNameLimit,
+		writePrefix:      u,
+		nonceIssuer:      issuer,
+		nonceSpent:       nonce.NewSpent(issuer, 300_000),
+		accounts:         accounts,
+		issuer:           config.Issuer,
+		names:            config.Names,
+		shadowExperiment: config.ShadowExperiment,
 	}, nil
 }
 
@@ -273,7 +273,7 @@ func (ca *CA) handleNewOrder(payload []byte, r *http.Request) (*response, acmeer
 	if len(req.Identifiers) == 0 {
 		return nil, acmeerrors.New("malformed", 400, "order must include at least one identifier")
 	}
-	if len(req.Identifiers) > maxIdentifiers && !ca.noNameLimit {
+	if len(req.Identifiers) > maxIdentifiers && !ca.shadowExperiment {
 		return nil, acmeerrors.New("malformed", 400, "order has too many identifiers: %d, and the maximum is %d",
 			len(req.Identifiers), maxIdentifiers)
 	}

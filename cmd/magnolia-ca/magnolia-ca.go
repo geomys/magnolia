@@ -162,12 +162,12 @@ func main() {
 	magnoliaMetrics.MustRegister(names.Metrics()...)
 	go names.Run(ctx)
 	cc, err := ca.New(ca.Config{
-		WritePrefix: c.WritePrefix,
-		NonceKey:    nonceKey,
-		Accounts:    c.Accounts,
-		Issuer:      iss,
-		Names:       names,
-		NoNameLimit: c.NoNameLimit,
+		WritePrefix:      c.WritePrefix,
+		NonceKey:         nonceKey,
+		Accounts:         c.Accounts,
+		Issuer:           iss,
+		Names:            names,
+		ShadowExperiment: c.ShadowExperiment,
 	})
 	if err != nil {
 		fatalError(logger, "failed to create CA", "err", err)

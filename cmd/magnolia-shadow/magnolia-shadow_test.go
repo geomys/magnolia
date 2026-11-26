@@ -128,12 +128,12 @@ func newTestCA(t *testing.T) (addr, dir string) {
 		t.Fatal(err)
 	}
 	c, err := ca.New(ca.Config{
-		WritePrefix: testWritePrefix,
-		NonceKey:    bytes.Repeat([]byte{42}, 32),
-		Accounts:    accounts,
-		Issuer:      iss,
-		Names:       namelists.Static(tlds, suffixes, reserved),
-		NoNameLimit: true,
+		WritePrefix:      testWritePrefix,
+		NonceKey:         bytes.Repeat([]byte{42}, 32),
+		Accounts:         accounts,
+		Issuer:           iss,
+		Names:            namelists.Static(tlds, suffixes, reserved),
+		ShadowExperiment: true,
 	})
 	if err != nil {
 		t.Fatal(err)

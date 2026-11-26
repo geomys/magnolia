@@ -2,7 +2,12 @@ package ca_test
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -75,8 +80,8 @@ func newCA(t testing.TB, iss *ca.Issuer) *ca.CA {
 	return newCAWithConfig(t, iss, ca.Config{Names: testNames(t)})
 }
 
-// newCAWithConfig is like newCA, but with the Names and NoNameLimit of
-// the given configuration.
+// newCAWithConfig is like newCA, but with the Names and ShadowExperiment of the
+// given configuration.
 func newCAWithConfig(t testing.TB, iss *ca.Issuer, config ca.Config) *ca.CA {
 	t.Helper()
 	accounts := filepath.Join(t.TempDir(), "accounts.db")
@@ -90,7 +95,7 @@ func newCAWithConfig(t testing.TB, iss *ca.Issuer, config ca.Config) *ca.CA {
 		Issuer:      iss,
 		Names:       config.Names,
 
-		NoNameLimit: config.NoNameLimit,
+		ShadowExperiment: config.ShadowExperiment,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -195,12 +200,13 @@ func TestNamesUnavailable(t *testing.T) {
 	})
 }
 
-// TestNoNameLimit checks that the limit on the number of identifiers
-// can be disabled, without disabling the checks on each of them.
-func TestNoNameLimit(t *testing.T) {
+// TestShadowExperimentNameLimit checks that ShadowExperiment disables the
+// limit on the number of identifiers, without disabling the checks on each of
+// them.
+func TestShadowExperimentNameLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		iss, _ := newTestIssuer(t)
-		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t), NoNameLimit: true})
+		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t), ShadowExperiment: true})
 		srv := httptest.NewTestServer(t, c.Handler())
 		client := acmetest.NewClient(t, srv.Client(), directoryURL)
 
@@ -225,6 +231,56 @@ func TestNoNameLimit(t *testing.T) {
 			Payload: []byte(`{"identifiers":[` + strings.Join(ids, ",") + `]}`)})
 		if resp.Problem == nil || resp.Problem.Type != "urn:ietf:params:acme:error:rejectedIdentifier" {
 			t.Errorf("newOrder with an invalid name: got %d %s, want rejectedIdentifier", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+// TestShadowExperimentUnsignedCSR checks that ShadowExperiment accepts CSRs
+// that are not signed by their key, without accepting keys that are not in the
+// profile.
+func TestShadowExperimentUnsignedCSR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		iss, _ := newTestIssuer(t)
+		template := &x509.CertificateRequest{DNSNames: []string{"example.org"}}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p224Key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// unsigned returns a CSR for key with a signature that doesn't verify.
+		unsigned := func(key crypto.Signer) string {
+			der, err := x509.CreateCertificateRequest(rand.Reader, template, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			der[len(der)-1] ^= 1
+			return base64.RawURLEncoding.EncodeToString(der)
+		}
+
+		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t), ShadowExperiment: true})
+		srv := httptest.NewTestServer(t, c.Handler())
+		client := acmetest.NewClient(t, srv.Client(), directoryURL)
+		_, finalizeURL := readyOrder(t, client, "example.org")
+		resp := finalize(client, finalizeURL, unsigned(p224Key))
+		if resp.Problem == nil || resp.Problem.Type != "urn:ietf:params:acme:error:badCSR" {
+			t.Errorf("unsigned CSR with a P-224 key: got %d %s, want badCSR", resp.StatusCode, resp.Body)
+		}
+		resp = finalize(client, finalizeURL, unsigned(key))
+		if status, _ := resp.JSON.(map[string]any)["status"].(string); status != "valid" {
+			t.Errorf("unsigned CSR: got %d %s, want valid", resp.StatusCode, resp.Body)
+		}
+
+		// Without ShadowExperiment, the same CSR is rejected.
+		c = newCAWithConfig(t, iss, ca.Config{Names: testNames(t)})
+		srv = httptest.NewTestServer(t, c.Handler())
+		client = acmetest.NewClient(t, srv.Client(), directoryURL)
+		_, finalizeURL = readyOrder(t, client, "example.org")
+		resp = finalize(client, finalizeURL, unsigned(key))
+		if resp.Problem == nil || resp.Problem.Type != "urn:ietf:params:acme:error:badCSR" {
+			t.Errorf("unsigned CSR without ShadowExperiment: got %d %s, want badCSR", resp.StatusCode, resp.Body)
 		}
 	})
 }
