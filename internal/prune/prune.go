@@ -82,44 +82,21 @@ func Certificates(ctx context.Context, c *Config) (Stats, error) {
 			continue
 		}
 		name := filepath.Join("certs", date)
-		if err := c.removeCerts(ctx, name, &st); err != nil {
+		if err := c.removeCerts(ctx, name, true, &st); err != nil {
 			errs = append(errs, fmt.Errorf("failed to remove %s: %w", name, err))
 		}
 	}
 	return st, errors.Join(errs...)
 }
 
-// certKinds are the directories of a certs/<date> directory.
-var certKinds = []string{"tbs", "standalone", "landmark"}
+// splitCertDirs are the directories of a certs/<date> directory that hold the
+// certificates that are split in a file for the TBSCertificate and one for
+// each proof, rather than stored in one file.
+var splitCertDirs = []string{"tbs", "standalone", "landmark"}
 
-// removeCerts removes a certs/<date> directory, unless there is anything but
-// the directories of certKinds in it.
-func (c *Config) removeCerts(ctx context.Context, dir string, st *Stats) error {
-	kinds, err := readDirNames(c.Root, dir)
-	if err != nil {
-		return err
-	}
-	for _, kind := range kinds {
-		if !slices.Contains(certKinds, kind) {
-			return fmt.Errorf("unexpected entry %s", filepath.Join(dir, kind))
-		}
-	}
-	for _, kind := range kinds {
-		if err := c.removeCertFiles(ctx, filepath.Join(dir, kind), st); err != nil {
-			return err
-		}
-	}
-	c.Logger.DebugContext(ctx, "removing dir", "name", dir)
-	if err := c.Root.Remove(dir); err != nil {
-		return err
-	}
-	st.Dirs++
-	return nil
-}
-
-// removeCertFiles removes the directory dir, the certificate files in it, and
-// the directories they are grouped in.
-func (c *Config) removeCertFiles(ctx context.Context, dir string, st *Stats) error {
+// removeCerts removes the directory dir, the certificate files in it, and the
+// directories they are grouped in. top is set for a certs/<date> directory.
+func (c *Config) removeCerts(ctx context.Context, dir string, top bool, st *Stats) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -130,8 +107,8 @@ func (c *Config) removeCertFiles(ctx context.Context, dir string, st *Stats) err
 	for _, entry := range entries {
 		name := filepath.Join(dir, entry)
 
-		if isGroup(entry) {
-			if err := c.removeCertFiles(ctx, name, st); err != nil {
+		if isGroup(entry) || top && slices.Contains(splitCertDirs, entry) {
+			if err := c.removeCerts(ctx, name, false, st); err != nil {
 				return err
 			}
 			continue
@@ -171,7 +148,7 @@ func overrideImmutableCert(root *os.Root, name string) error {
 	// didn't end more than a day ago, which is checked through a *different*
 	// mechanism than the one that selected the directory.
 	parts := strings.Split(filepath.ToSlash(name), "/")
-	if len(parts) < 4 || parts[0] != "certs" {
+	if len(parts) < 3 || parts[0] != "certs" {
 		return fmt.Errorf("failed to parse certificate path %s", name)
 	}
 	day, err := time.Parse(time.DateOnly, parts[1])

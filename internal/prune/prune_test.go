@@ -181,15 +181,15 @@ func TestCertificates(t *testing.T) {
 		d.sign(2_000_000)
 		kept := []string{
 			// Certificates that expired less than a day before today.
-			"certs/2000-01-09/tbs/001-AAAAAAAA",
-			"certs/2000-01-09/standalone/001-AAAAAAAA",
-			"certs/2000-01-10/tbs/002-AAAAAAAA",
-			"certs/2000-01-17/tbs/x001/x234/567-AAAAAAAA",
+			"certs/2000-01-09/001-AAAAAAAA",
+			"certs/2000-01-09/tbs/001-BBBBBBBB",
+			"certs/2000-01-10/002-AAAAAAAA",
+			"certs/2000-01-17/x001/x234/567-AAAAAAAA",
 			// Not dates.
 			"certs/lost+found/001-AAAAAAAA",
-			"certs/2000-1-07/tbs/001-AAAAAAAA",
-			"certs/20000107/tbs/001-AAAAAAAA",
-			"certs/2000-01-07.bak/tbs/001-AAAAAAAA",
+			"certs/2000-1-07/001-AAAAAAAA",
+			"certs/20000107/001-AAAAAAAA",
+			"certs/2000-01-07.bak/001-AAAAAAAA",
 			"certs/2000-01-07x",
 			// Not certificates.
 			"subtrees/001-2",
@@ -197,15 +197,19 @@ func TestCertificates(t *testing.T) {
 		}
 		d.write(kept...)
 		d.write(
-			"certs/2000-01-08/tbs/001-AAAAAAAA",
-			"certs/2000-01-07/tbs/001-AAAAAAAA",
-			"certs/2000-01-07/tbs/001-BBBBBBBB",
-			"certs/2000-01-07/tbs/x001/000-CCCCCCCC",
-			"certs/2000-01-07/tbs/x001/x234/567-DDDDDDDD",
-			"certs/2000-01-07/tbs/x001/x234/.567-DDDDDDDD4057926228",
-			"certs/2000-01-07/standalone/001-AAAAAAAA",
-			"certs/2000-01-07/standalone/x001/x234/567-DDDDDDDD",
-			"certs/2000-01-07/landmark/x001/x234/567-DDDDDDDD",
+			"certs/2000-01-08/001-AAAAAAAA",
+			"certs/2000-01-07/001-AAAAAAAA",
+			"certs/2000-01-07/001-BBBBBBBB",
+			"certs/2000-01-07/x001/000-CCCCCCCC",
+			"certs/2000-01-07/x001/x234/567-DDDDDDDD",
+			"certs/2000-01-07/x001/x234/.567-DDDDDDDD4057926228",
+			// Certificates split in a file for the TBSCertificate and one for
+			// each proof.
+			"certs/2000-01-07/tbs/002-EEEEEEEE",
+			"certs/2000-01-07/tbs/x001/x234/568-FFFFFFFF",
+			"certs/2000-01-07/standalone/002-EEEEEEEE",
+			"certs/2000-01-07/standalone/x001/x234/568-FFFFFFFF",
+			"certs/2000-01-07/landmark/x001/x234/568-FFFFFFFF",
 			"certs/1999-12-31/tbs/001-22227777",
 		)
 
@@ -214,7 +218,7 @@ func TestCertificates(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.expect(kept...)
-		if st.Files != 10 || st.Dirs != 14 || st.Bytes != 10*int64(len("contents")) {
+		if st.Files != 12 || st.Dirs != 15 || st.Bytes != 12*int64(len("contents")) {
 			t.Errorf("removed %+v", st)
 		}
 
@@ -236,41 +240,49 @@ func TestCertificatesUnexpected(t *testing.T) {
 		sleepUntil(10, 12*time.Hour)
 		d.sign(2_000_000)
 		kept := []string{
-			// Nothing is removed from a directory with an unexpected entry.
-			"certs/2000-01-03/tbs/001-AAAAAAAA",
+			// Entries are removed in order until the unexpected one.
 			"certs/2000-01-03/tiles/001-AAAAAAAA",
-			"certs/2000-01-04/tbs/001-AAAAAAAA",
 			"certs/2000-01-04/README",
-			// Files are removed in order until the unexpected one.
-			"certs/2000-01-05/tbs/x001/README",
-			"certs/2000-01-05/tbs/x001/x234/567-AAAAAAAA",
-			"certs/2000-01-06/tbs/001-aaaaaaaa",
-			"certs/2000-01-06/tbs/002-AAAAAAAA",
-			"certs/2000-01-07/tbs/001-AAAAAAA",
-			"certs/2000-01-07/tbs/x01/001-AAAAAAAA",
-			"certs/2000-01-08/tbs/.001-AAAAAAAA.swp",
+			"certs/2000-01-04/x001/000-AAAAAAAA",
+			"certs/2000-01-05/x001/README",
+			"certs/2000-01-05/x001/x234/567-AAAAAAAA",
+			"certs/2000-01-06/001-aaaaaaaa",
+			"certs/2000-01-06/002-AAAAAAAA",
+			"certs/2000-01-07/001-AAAAAAA",
+			"certs/2000-01-07/x01/001-AAAAAAAA",
+			"certs/2000-01-08/.001-AAAAAAAA.swp",
+			// The directories of split certificates are only expected in the
+			// directory of a date.
+			"certs/1999-12-31/x001/tbs/001-AAAAAAAA",
 		}
 		d.write(kept...)
 		d.write(
-			"certs/2000-01-02/tbs/001-AAAAAAAA",
-			"certs/2000-01-05/tbs/001-AAAAAAAA",
-			"certs/2000-01-05/standalone/001-AAAAAAAA",
-			"certs/2000-01-05/tbs/x001/000-AAAAAAAA",
+			"certs/2000-01-02/001-AAAAAAAA",
+			"certs/2000-01-03/001-AAAAAAAA",
+			"certs/2000-01-03/tbs/001-AAAAAAAA",
+			"certs/2000-01-04/001-AAAAAAAA",
+			"certs/2000-01-05/001-AAAAAAAA",
+			"certs/2000-01-05/x001/000-AAAAAAAA",
+			"certs/1999-12-31/001-AAAAAAAA",
 		)
 		// A directory where a file should be.
-		if err := os.MkdirAll(filepath.Join(d.dir, "certs/2000-01-01/tbs/001-AAAAAAAA"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(d.dir, "certs/2000-01-01/001-AAAAAAAA"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		kept = append(kept, "certs/2000-01-01/tbs/001-AAAAAAAA/")
+		kept = append(kept, "certs/2000-01-01/001-AAAAAAAA/")
 
 		_, err := prune.Certificates(t.Context(), d.config)
 		if err == nil {
 			t.Fatal("unexpected entries are not an error")
 		}
-		for _, date := range []string{"01", "03", "04", "05", "06", "07", "08"} {
-			if !strings.Contains(err.Error(), "certs/2000-01-"+date) {
-				t.Errorf("error doesn't mention 2000-01-%s: %v", date, err)
+		for _, date := range []string{"1999-12-31", "2000-01-01", "2000-01-03", "2000-01-04",
+			"2000-01-05", "2000-01-06", "2000-01-07", "2000-01-08"} {
+			if !strings.Contains(err.Error(), "certs/"+date) {
+				t.Errorf("error doesn't mention %s: %v", date, err)
 			}
+		}
+		if strings.Contains(err.Error(), "certs/2000-01-02") {
+			t.Errorf("error mentions 2000-01-02: %v", err)
 		}
 		d.expect(kept...)
 	})
@@ -288,7 +300,7 @@ func TestCertificatesMissing(t *testing.T) {
 func TestCertificatesClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newTestDir(t)
-		files := []string{"certs/2000-01-05/tbs/001-AAAAAAAA"}
+		files := []string{"certs/2000-01-05/001-AAAAAAAA"}
 		d.write(files...)
 
 		// Without a checkpoint, there is no telling the time.
@@ -357,7 +369,7 @@ func TestPartials(t *testing.T) {
 			"evidence/tile/0/001.p/100",
 			// Not tiles.
 			"subtrees/001-2",
-			"certs/2000-01-01/tbs/001-AAAAAAAA",
+			"certs/2000-01-01/001-AAAAAAAA",
 		}
 		d.write(kept...)
 		d.write(
