@@ -3,6 +3,7 @@ package ca_test
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"encoding/hex"
 	"math/big"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +22,8 @@ import (
 	"geomys.org/magnolia/internal/ca"
 	"golang.org/x/crypto/cryptobyte"
 	"golang.org/x/crypto/cryptobyte/asn1"
+	"zombiezen.com/go/sqlite"
+	"zombiezen.com/go/sqlite/sqlitex"
 )
 
 // Moduli of weak RSA keys from the tests of badkeys, in hex.
@@ -189,6 +193,110 @@ func TestKnownWeakKeys(t *testing.T) {
 		expect("key change", keyChange(weak), "badPublicKey")
 		if resp := keyChange(client.Key("new")); resp.StatusCode != 200 {
 			t.Errorf("key change after a weak key: %d %s", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+// TestCompromisedKeys checks that the keys added to the accounts database of
+// a running CA are rejected in CSRs, for new accounts, and in key changes.
+func TestCompromisedKeys(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		accounts := filepath.Join(t.TempDir(), "accounts.db")
+		if err := ca.CreateAccounts(accounts); err != nil {
+			t.Fatal(err)
+		}
+		iss, _ := newTestIssuer(t)
+		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t), Accounts: accounts})
+		srv := httptest.NewTestServer(t, c.Handler())
+		client := acmetest.NewClient(t, srv.Client(), directoryURL)
+		_, finalizeURL := readyOrder(t, client, "example.org")
+		template := &x509.CertificateRequest{DNSNames: []string{"example.org"}}
+		expect := func(what string, resp *acmetest.Response, typ string) {
+			t.Helper()
+			if resp.StatusCode != 400 || resp.Problem == nil ||
+				resp.Problem.Type != "urn:ietf:params:acme:error:"+typ ||
+				!strings.Contains(resp.Problem.Detail, "public key was reported as compromised") {
+				t.Errorf("%s: got %d %s, want a 400 %s", what, resp.StatusCode, resp.Body, typ)
+			}
+		}
+
+		ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compromised := client.Key("compromised")
+		for _, pk := range []crypto.PublicKey{&ecdsaKey.PublicKey, compromised.Priv.PublicKey()} {
+			if added, err := ca.AddCompromisedKey(accounts, pk, "reported in a test"); err != nil || !added {
+				t.Fatalf("AddCompromisedKey: %v, %v", added, err)
+			}
+			if added, err := ca.AddCompromisedKey(accounts, pk, "reported again"); err != nil || added {
+				t.Fatalf("AddCompromisedKey of a key that was added: %v, %v", added, err)
+			}
+		}
+		if _, err := ca.AddCompromisedKey(accounts, ed25519.PublicKey(make([]byte, 32)), "unsupported"); err == nil {
+			t.Error("AddCompromisedKey accepted an Ed25519 key")
+		}
+
+		expect("ECDSA key CSR", finalize(client, finalizeURL, encodeCSR(t, template, ecdsaKey)), "badCSR")
+		expect("ML-DSA key CSR", finalize(client, finalizeURL, client.CSR(compromised, template)), "badCSR")
+		if resp := finalize(client, finalizeURL, client.CSR(client.Key("cert"), template)); resp.StatusCode != 200 {
+			t.Errorf("finalize after compromised keys: %d %s", resp.StatusCode, resp.Body)
+		}
+
+		resp := client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: compromised, Payload: []byte(`{}`)})
+		expect("new account", resp, "badPublicKey")
+
+		account := client.Key("account")
+		keyChange := func(newKey *acmetest.Key) *acmetest.Response {
+			inner := client.Inner(newKey, client.URL("keyChange"),
+				[]byte(`{"account":"`+account.KID+`","oldKey":`+account.JWK()+`}`))
+			return client.Do(&acmetest.Request{Method: "POST", URL: client.URL("keyChange"), Key: account, Payload: inner})
+		}
+		expect("key change", keyChange(compromised), "badPublicKey")
+		if resp := keyChange(client.Key("new")); resp.StatusCode != 200 {
+			t.Errorf("key change after a compromised key: %d %s", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+// TestCompromisedKeysOldDatabase checks that the table of compromised keys is
+// added to an accounts database made without it.
+func TestCompromisedKeysOldDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		accounts := filepath.Join(t.TempDir(), "accounts.db")
+		conn, err := sqlite.OpenConn(accounts, sqlite.OpenReadWrite|sqlite.OpenCreate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sqlitex.ExecuteTransient(conn, `
+			CREATE TABLE accounts (
+				kid TEXT PRIMARY KEY,
+				thumbprint TEXT NOT NULL UNIQUE,
+				alg TEXT NOT NULL,
+				key BLOB NOT NULL,
+				deactivated INTEGER NOT NULL DEFAULT 0
+			) STRICT;`, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		iss, _ := newTestIssuer(t)
+		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t), Accounts: accounts})
+		srv := httptest.NewTestServer(t, c.Handler())
+		client := acmetest.NewClient(t, srv.Client(), directoryURL)
+		compromised := client.Key("compromised")
+		if added, err := ca.AddCompromisedKey(accounts, compromised.Priv.PublicKey(), "reported in a test"); err != nil || !added {
+			t.Fatalf("AddCompromisedKey: %v, %v", added, err)
+		}
+		resp := client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: compromised, Payload: []byte(`{}`)})
+		if resp.Problem == nil || resp.Problem.Type != "urn:ietf:params:acme:error:badPublicKey" {
+			t.Errorf("new account with a compromised key: got %d %s", resp.StatusCode, resp.Body)
+		}
+		resp = client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: client.Key("account"), Payload: []byte(`{}`)})
+		if resp.StatusCode != 201 {
+			t.Errorf("new account: got %d %s", resp.StatusCode, resp.Body)
 		}
 	})
 }

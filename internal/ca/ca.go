@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"context"
 	"crypto"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -82,8 +83,8 @@ func New(config Config) (*CA, error) {
 }
 
 // checkKey returns an error of type typ if pk, the key of a CSR or of an
-// account, is a weak key.
-func (ca *CA) checkKey(pk crypto.PublicKey, typ string) acmeerrors.Error {
+// account, is a weak key, or was reported as compromised.
+func (ca *CA) checkKey(ctx context.Context, pk crypto.PublicKey, typ string) acmeerrors.Error {
 	if err := weakkeys.Check(pk); err != nil {
 		return acmeerrors.New(typ, 400, "public key is not acceptable: %w", err)
 	}
@@ -93,6 +94,13 @@ func (ca *CA) checkKey(pk crypto.PublicKey, typ string) acmeerrors.Error {
 	}
 	if ca.weakKeys.Contains(hash) {
 		return acmeerrors.New(typ, 400, "public key is not acceptable: %w", weakkeys.ErrKnown)
+	}
+	compromised, aerr := ca.accounts.compromised(ctx, hash)
+	if aerr != nil {
+		return aerr
+	}
+	if compromised {
+		return acmeerrors.New(typ, 400, "public key is not acceptable: public key was reported as compromised")
 	}
 	return nil
 }
@@ -183,7 +191,7 @@ func (ca *CA) handleNewAccount(payload []byte, r *http.Request) (*response, acme
 		}
 		return newAccountExists(acct)
 	}
-	if err := ca.checkKey(pub, "badPublicKey"); err != nil {
+	if err := ca.checkKey(r.Context(), pub, "badPublicKey"); err != nil {
 		return nil, err
 	}
 	kid := ca.writePrefix.String() + "/account/" + rand.Text()
@@ -273,7 +281,7 @@ func (ca *CA) handleKeyChange(payload []byte, r *http.Request) (*response, acmee
 	if err != nil {
 		return nil, err
 	}
-	if err := ca.checkKey(newKey, "badPublicKey"); err != nil {
+	if err := ca.checkKey(r.Context(), newKey, "badPublicKey"); err != nil {
 		return nil, err
 	}
 	if err := ca.accounts.rekey(r.Context(), kid, oldKey, newKey); err != nil {

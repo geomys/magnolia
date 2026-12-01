@@ -2,13 +2,17 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/mldsa"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"geomys.org/magnolia/internal/acmeerrors"
 	"geomys.org/magnolia/internal/durable"
 	"geomys.org/magnolia/internal/jws"
+	"geomys.org/magnolia/internal/weakkeys"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -23,6 +27,15 @@ type account struct {
 	key         *mldsa.PublicKey
 	deactivated bool
 }
+
+// createCompromisedKeys creates the table of the keys that were reported as
+// compromised, by the [weakkeys.Hash] of the key.
+const createCompromisedKeys = `
+	CREATE TABLE IF NOT EXISTS compromised_keys (
+		hash BLOB PRIMARY KEY,
+		added INTEGER NOT NULL, -- Unix time
+		comment TEXT NOT NULL
+	) STRICT, WITHOUT ROWID;`
 
 // CreateAccounts creates the accounts database at path.
 // It fails if the file already exists.
@@ -45,6 +58,10 @@ func CreateAccounts(path string) error {
 			key BLOB NOT NULL,
 			deactivated INTEGER NOT NULL DEFAULT 0
 		) STRICT;`, nil); err != nil {
+		conn.Close()
+		return err
+	}
+	if err := sqlitex.ExecuteTransient(conn, createCompromisedKeys, nil); err != nil {
 		conn.Close()
 		return err
 	}
@@ -73,12 +90,68 @@ func openAccountStore(path string) (*accountStore, error) {
 		return nil, fmt.Errorf("failed to open accounts database: %w", err)
 	}
 	err = sqlitex.ExecuteTransient(conn, `SELECT kid, thumbprint, alg, key, deactivated FROM accounts LIMIT 0;`, nil)
+	if err == nil {
+		// Databases made before the table of compromised keys don't have it.
+		err = sqlitex.ExecuteTransient(conn, createCompromisedKeys, nil)
+	}
+	if err == nil {
+		err = sqlitex.ExecuteTransient(conn, `SELECT hash, added, comment FROM compromised_keys LIMIT 0;`, nil)
+	}
 	pool.Put(conn)
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("invalid accounts database: %w", err)
 	}
 	return &accountStore{pool: pool}, nil
+}
+
+// AddCompromisedKey records in the accounts database at path that the private
+// key of pk was reported as compromised, so that the CA doesn't accept pk in
+// CSRs or as an account key. comment says who reported it and how. It reports
+// whether the key was added, rather than already there.
+//
+// A CA that has the database open applies it to the following requests.
+func AddCompromisedKey(path string, pk crypto.PublicKey, comment string) (added bool, err error) {
+	hash, err := weakkeys.Hash(pk)
+	if err != nil {
+		return false, err
+	}
+	s, err := openAccountStore(path)
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	conn, err := s.pool.Take(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer s.pool.Put(conn)
+	if err := sqlitex.Execute(conn, `INSERT INTO compromised_keys (hash, added, comment) VALUES (?, ?, ?)
+		ON CONFLICT DO NOTHING`, &sqlitex.ExecOptions{Args: []any{hash[:], time.Now().Unix(), comment}}); err != nil {
+		return false, err
+	}
+	return conn.Changes() == 1, nil
+}
+
+// compromised reports whether the key with the given [weakkeys.Hash] was
+// reported as compromised.
+func (s *accountStore) compromised(ctx context.Context, hash [sha256.Size]byte) (bool, acmeerrors.Error) {
+	conn, err := take(ctx, s.pool)
+	if err != nil {
+		return false, err
+	}
+	defer s.pool.Put(conn)
+	var found bool
+	if err := sqlitex.Execute(conn, `SELECT 1 FROM compromised_keys WHERE hash = ?`, &sqlitex.ExecOptions{
+		Args: []any{hash[:]},
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			found = true
+			return nil
+		},
+	}); err != nil {
+		return false, acmeerrors.Internal("failed to look up compromised key: %w", err)
+	}
+	return found, nil
 }
 
 func (s *accountStore) Close() error {

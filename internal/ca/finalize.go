@@ -40,7 +40,7 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 	if err != nil {
 		return nil, err
 	}
-	if err := ca.checkKey(pub, "badCSR"); err != nil {
+	if err := ca.checkKey(r.Context(), pub, "badCSR"); err != nil {
 		return nil, err
 	}
 
