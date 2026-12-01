@@ -16,6 +16,7 @@ import (
 	"geomys.org/magnolia/internal/acmeerrors"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/mtc"
+	"geomys.org/magnolia/internal/weakkeys"
 )
 
 func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeerrors.Error) {
@@ -39,6 +40,9 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 	pub, err := verifyCSR(ord, req.CSR, acct.key, !ca.shadowExperiment)
 	if err != nil {
 		return nil, err
+	}
+	if err := weakkeys.Check(pub); err != nil {
+		return nil, acmeerrors.New("badCSR", 400, "public key is not acceptable: %w", err)
 	}
 
 	// A ready order stops being ready only by being finalized, so it's enough

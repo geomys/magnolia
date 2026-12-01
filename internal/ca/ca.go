@@ -19,6 +19,7 @@ import (
 	"geomys.org/magnolia/internal/jws"
 	"geomys.org/magnolia/internal/namelists"
 	"geomys.org/magnolia/internal/nonce"
+	"geomys.org/magnolia/internal/weakkeys"
 )
 
 type CA struct {
@@ -159,6 +160,9 @@ func (ca *CA) handleNewAccount(payload []byte, r *http.Request) (*response, acme
 		}
 		return newAccountExists(acct)
 	}
+	if err := weakkeys.Check(pub); err != nil {
+		return nil, acmeerrors.New("badPublicKey", 400, "public key is not acceptable: %w", err)
+	}
 	kid := ca.writePrefix.String() + "/account/" + rand.Text()
 	acct, created, err := ca.accounts.create(r.Context(), pub, kid)
 	if err != nil {
@@ -245,6 +249,9 @@ func (ca *CA) handleKeyChange(payload []byte, r *http.Request) (*response, acmee
 	oldKey, err := jws.ParseJWK(keyChange.OldKey)
 	if err != nil {
 		return nil, err
+	}
+	if err := weakkeys.Check(newKey); err != nil {
+		return nil, acmeerrors.New("badPublicKey", 400, "public key is not acceptable: %w", err)
 	}
 	if err := ca.accounts.rekey(r.Context(), kid, oldKey, newKey); err != nil {
 		return nil, err
