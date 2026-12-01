@@ -337,13 +337,13 @@ func TestReadPathLogs(t *testing.T) {
 			immutable   bool
 			gzip        bool
 		}{
-			{"/issuance/1/checkpoint", "issuance/checkpoint", "text/plain; charset=utf-8", false, false},
+			{"/log/1/checkpoint", "issuance/checkpoint", "text/plain; charset=utf-8", false, false},
 			{"/evidence/1/checkpoint", "evidence/checkpoint", "text/plain; charset=utf-8", false, false},
-			{"/issuance/1/tile/0/000.p/2", "issuance/tile/0/000.p/2", "application/octet-stream", true, false},
+			{"/log/1/tile/0/000.p/2", "issuance/tile/0/000.p/2", "application/octet-stream", true, false},
 			{"/evidence/1/tile/0/000.p/2", "evidence/tile/0/000.p/2", "application/octet-stream", true, false},
-			{"/issuance/1/tile/entries/000.p/2", "issuance/tile/entries/000.p/2", "application/octet-stream", true, true},
+			{"/log/1/tile/entries/000.p/2", "issuance/tile/entries/000.p/2", "application/octet-stream", true, true},
 			{"/evidence/1/tile/entries/000.p/2", "evidence/tile/entries/000.p/2", "application/octet-stream", true, true},
-			{"/issuance/1/subtrees/001-2", "subtrees/001-2", "application/octet-stream", true, false},
+			{"/log/1/subtrees/001-2", "subtrees/001-2", "application/octet-stream", true, false},
 		} {
 			// Setting Accept-Encoding stops the client from decompressing.
 			resp, body := rt.get(200, testReadPrefix+tt.path, "Accept-Encoding", "identity")
@@ -371,16 +371,17 @@ func TestReadPathLogs(t *testing.T) {
 		for _, path := range []string{
 			"",
 			"/",
-			"/issuance",
-			"/issuance/1",
-			"/issuance/1/tile",
-			"/issuance/1/tile/",
-			"/issuance/1/tile/0",
-			"/issuance/1/tile/entries",
-			"/issuance/1/tile/0/001",
-			"/issuance/1/tile/0%2F000.p%2F2%2F",
-			"/issuance/1/subtrees",
-			"/issuance/2/checkpoint",
+			"/log",
+			"/log/1",
+			"/log/1/tile",
+			"/log/1/tile/",
+			"/log/1/tile/0",
+			"/log/1/tile/entries",
+			"/log/1/tile/0/001",
+			"/log/1/tile/0%2F000.p%2F2%2F",
+			"/log/1/subtrees",
+			"/log/2/checkpoint",
+			"/log/checkpoint",
 			"/issuance/checkpoint",
 			"/evidence/1/subtrees/001-2",
 			"/certs/" + date + "/001-" + token,
@@ -393,10 +394,10 @@ func TestReadPathLogs(t *testing.T) {
 				t.Errorf("GET %s: got %d %s, want 404", path, resp.StatusCode, body)
 			}
 		}
-		if resp, _ := rt.do("POST", testReadPrefix+"/issuance/1/checkpoint"); resp.StatusCode != 405 {
+		if resp, _ := rt.do("POST", testReadPrefix+"/log/1/checkpoint"); resp.StatusCode != 405 {
 			t.Errorf("POST checkpoint: got %d, want 405", resp.StatusCode)
 		}
-		if resp, body := rt.do("HEAD", testReadPrefix+"/issuance/1/checkpoint"); resp.StatusCode != 200 || len(body) != 0 {
+		if resp, body := rt.do("HEAD", testReadPrefix+"/log/1/checkpoint"); resp.StatusCode != 200 || len(body) != 0 {
 			t.Errorf("HEAD checkpoint: got %d and %d bytes", resp.StatusCode, len(body))
 		}
 	})

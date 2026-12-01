@@ -1,13 +1,12 @@
 # Magnolia URLs
 
-This document describes the URLs of a Magnolia CA, using CA ID `66252.1` as an
-example.
+This document describes the URLs of a Magnolia CA.
 
-| Prefix        | Example                                     | Description |
-| ---           | ---                                         | ---         |
-| `WritePrefix` | `https://acme.example.com`                  | ACME server, shared by all issuers |
-| `ReadPrefix`  | `https://read.example.com/66252.1`          | read path of an issuer |
-| CA prefix URL | `https://read.example.com/66252.1/issuance` | `ReadPrefix + "/issuance"`, the [mtc-tlog] CA prefix URL |
+| Prefix        | Example                            | Description |
+| ---           | ---                                | ---         |
+| `WritePrefix` | `https://acme.example.com`         | ACME server, shared by all issuers |
+| `ReadPrefix`  | `https://issuer-1.example.com`     | read path of an issuer |
+| CA prefix URL | `https://issuer-1.example.com/log` | `ReadPrefix + "/log"`, the [mtc-tlog] CA prefix URL |
 
 ## Write path
 
@@ -32,21 +31,21 @@ The `1` path component is the log number. `<date>` is the certificate's
 `notAfter` UTC date as `YYYY-MM-DD`, after which the certificate URLs return
 404. `<start>` is split into groups of three digits, like `<N>`.
 
-| URL                                                                              | Description |
-| ---                                                                              | ---         |
-| `https://read.example.com/66252.1/ca.pem`                                        | CA certificate ([RFC 9925] unsigned) |
-| `https://read.example.com/66252.1/issuance/1/checkpoint`                         | issuance log checkpoint |
-| `https://read.example.com/66252.1/issuance/1/tile/<L>/<N>[.p/<W>]`               | issuance log tiles |
-| `https://read.example.com/66252.1/issuance/1/tile/entries/<N>[.p/<W>]`           | issuance log entry bundles |
-| `https://read.example.com/66252.1/issuance/1/landmarks`                          | active landmarks |
-| `https://read.example.com/66252.1/issuance/1/subtrees/<start>-<end>`             | subtree cosignatures ([C2SP/C2SP#397]) |
-| `https://read.example.com/66252.1/certificate/1/<date>/<index>-<token>`          | standalone certificate, the ACME certificate URL |
-| `https://read.example.com/66252.1/certificate/1/<date>/<index>-<token>/landmark` | landmark-relative certificate |
-| `https://read.example.com/66252.1/evidence/1/checkpoint`                         | evidence log checkpoint |
-| `https://read.example.com/66252.1/evidence/1/tile/<L>/<N>[.p/<W>]`               | evidence log tiles |
-| `https://read.example.com/66252.1/evidence/1/tile/entries/<N>[.p/<W>]`           | evidence log entry bundles |
-| `https://read.example.com/health`                                                | health check |
-| `https://read.example.com/metrics`                                               | Prometheus metrics |
+| URL                                                                          | Description |
+| ---                                                                          | ---         |
+| `https://issuer-1.example.com/ca.pem`                                        | CA certificate ([RFC 9925] unsigned) |
+| `https://issuer-1.example.com/log/1/checkpoint`                              | issuance log checkpoint |
+| `https://issuer-1.example.com/log/1/tile/<L>/<N>[.p/<W>]`                    | issuance log tiles |
+| `https://issuer-1.example.com/log/1/tile/entries/<N>[.p/<W>]`                | issuance log entry bundles |
+| `https://issuer-1.example.com/log/1/landmarks`                               | active landmarks |
+| `https://issuer-1.example.com/log/1/subtrees/<start>-<end>`                  | subtree cosignatures ([C2SP/C2SP#397]) |
+| `https://issuer-1.example.com/certificate/1/<date>/<index>-<token>`          | standalone certificate, the ACME certificate URL |
+| `https://issuer-1.example.com/certificate/1/<date>/<index>-<token>/landmark` | landmark-relative certificate |
+| `https://issuer-1.example.com/evidence/1/checkpoint`                         | evidence log checkpoint |
+| `https://issuer-1.example.com/evidence/1/tile/<L>/<N>[.p/<W>]`               | evidence log tiles |
+| `https://issuer-1.example.com/evidence/1/tile/entries/<N>[.p/<W>]`           | evidence log entry bundles |
+| `https://issuer-1.example.com/health`                                        | health check |
+| `https://issuer-1.example.com/metrics`                                       | Prometheus metrics |
 
 ## Read path files
 
@@ -57,10 +56,10 @@ split into groups of three digits.
 | Path                                            | Files |
 | ---                                             | ---   |
 | `ca.pem`                                        | none, generated from the configuration |
-| `issuance/1/checkpoint`                         | `issuance/checkpoint` |
-| `issuance/1/tile/...`                           | `issuance/tile/...` |
-| `issuance/1/landmarks`                          | `landmarks` |
-| `issuance/1/subtrees/<start>-<end>`             | `subtrees/<start>-<end>` |
+| `log/1/checkpoint`                              | `issuance/checkpoint` |
+| `log/1/tile/...`                                | `issuance/tile/...` |
+| `log/1/landmarks`                               | `landmarks` |
+| `log/1/subtrees/<start>-<end>`                  | `subtrees/<start>-<end>` |
 | `certificate/1/<date>/<index>-<token>`          | `certs/<date>/<index>-<token>`<br>`subtrees/<start>-<end>` |
 | `certificate/1/<date>/<index>-<token>/landmark` | `certs/<date>/<index>-<token>`<br>`landmarks`<br>`issuance/tile/...` |
 | `evidence/1/checkpoint`                         | `evidence/checkpoint` |

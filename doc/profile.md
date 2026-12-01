@@ -150,7 +150,7 @@ Extensions, in this order:
 | `basicConstraints` | Yes | `cA` TRUE, no `pathLenConstraint` |
 | `subjectKeyIdentifier` | No | The CA ID's binary representation |
 | `id-pe-mtcCertificationAuthority-SHA256` | Yes | `sigAlg` ML-DSA-44, `minSerial` 2^48, `maxSerial` 2^64 − 1 |
-| `id-mtcTlogPrefixURLs` | No | `ReadPrefix + "/issuance"` |
+| `id-mtcTlogPrefixURLs` | No | `ReadPrefix + "/log"` |
 
 **Validity.** No policy sets the validity of an MTC CA certificate, and the
 BRs' Root CA profile doesn't apply to it. `notAfter` is the latest a CA cosigner

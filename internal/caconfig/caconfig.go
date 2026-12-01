@@ -84,13 +84,13 @@ type IssuerConfig struct {
 	CAID string
 
 	// EvidenceOrigin is the origin of the evidence log, as a schema-less URL,
-	// such as "read.example.com/66252.1/evidence/1".
+	// such as "issuer-1.example.com/evidence/1".
 	EvidenceOrigin string
 
 	// ReadPrefix is the full URL of the read path of this issuer, such as
-	// "https://read.example.com/66252.1", without a trailing slash.
+	// "https://issuer-1.example.com", without a trailing slash.
 	// Certificate URLs are under it, and the issuance log is served at
-	// ReadPrefix + "/issuance/1". See doc/urls.md.
+	// ReadPrefix + "/log/1". See doc/urls.md.
 	ReadPrefix string
 
 	// CAVerifierKey and EvidenceVerifierKey are the verifier keys of the CA

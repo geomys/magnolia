@@ -46,7 +46,7 @@ type IssuerConfig struct {
 	CAID string
 
 	// ReadPrefix is the absolute URL prefix of the read path of this issuer,
-	// without a trailing slash, such as "https://read.example.com/66252.1".
+	// without a trailing slash, such as "https://issuer-1.example.com".
 	// See doc/urls.md. Certificates are served at
 	//
 	//     ReadPrefix + "/certificate/1/<notAfter date>/<index>-<token>"

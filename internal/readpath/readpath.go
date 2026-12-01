@@ -36,7 +36,7 @@ type Config struct {
 	CAID string
 
 	// ReadPrefix is the absolute URL prefix of the read path of the issuer,
-	// without a trailing slash, such as "https://read.example.com/66252.1".
+	// without a trailing slash, such as "https://issuer-1.example.com".
 	ReadPrefix string
 
 	// WritePrefix is the absolute URL prefix of the ACME server, without a
@@ -115,7 +115,7 @@ func New(c Config) (*ReadPath, error) {
 		NotBefore: c.NotBefore,
 		PublicKey: caKey,
 		// The c2sp.org/mtc-tlog CA prefix URL, see doc/urls.md.
-		PrefixURLs: []string{prefix.String() + "/issuance"},
+		PrefixURLs: []string{prefix.String() + "/log"},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("couldn't build CA certificate: %w", err)
@@ -205,21 +205,22 @@ func (rp *ReadPath) Handler() http.Handler {
 			w.Header().Set("Cache-Control", cacheImmutable)
 			w.Write(rp.caPEM)
 		})))
-	for _, log := range []string{"issuance", "evidence"} {
-		mux.Handle("GET "+prefix+"/"+log+"/1/checkpoint", rp.instrument(log, "checkpoint",
+	// The issuance log is served under log/, from the files in issuance/.
+	for dir, log := range map[string]string{"log": "issuance", "evidence": "evidence"} {
+		mux.Handle("GET "+prefix+"/"+dir+"/1/checkpoint", rp.instrument(log, "checkpoint",
 			rp.file("text/plain; charset=utf-8", cacheNever, false, func(*http.Request) string {
 				return log + "/checkpoint"
 			})))
-		mux.Handle("GET "+prefix+"/"+log+"/1/tile/{path...}", rp.instrument(log, "tile",
+		mux.Handle("GET "+prefix+"/"+dir+"/1/tile/{path...}", rp.instrument(log, "tile",
 			rp.file("application/octet-stream", cacheImmutable, false, func(r *http.Request) string {
 				return log + "/tile/" + r.PathValue("path")
 			})))
-		mux.Handle("GET "+prefix+"/"+log+"/1/tile/entries/{path...}", rp.instrument(log, "entries",
+		mux.Handle("GET "+prefix+"/"+dir+"/1/tile/entries/{path...}", rp.instrument(log, "entries",
 			rp.file("application/octet-stream", cacheImmutable, true, func(r *http.Request) string {
 				return log + "/tile/entries/" + r.PathValue("path")
 			})))
 	}
-	mux.Handle("GET "+prefix+"/issuance/1/subtrees/{path...}", rp.instrument("issuance", "subtrees",
+	mux.Handle("GET "+prefix+"/log/1/subtrees/{path...}", rp.instrument("issuance", "subtrees",
 		rp.file("application/octet-stream", cacheImmutable, false, func(r *http.Request) string {
 			return "subtrees/" + r.PathValue("path")
 		})))
