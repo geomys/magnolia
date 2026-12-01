@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"geomys.org/magnolia/internal/acmetest"
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/namelists"
+	"geomys.org/magnolia/internal/weakkeys"
 )
 
 const directoryURL = "https://magnolia.test/acme/directory"
@@ -80,13 +82,39 @@ func newCA(t testing.TB, iss *ca.Issuer) *ca.CA {
 	return newCAWithConfig(t, iss, ca.Config{Names: testNames(t)})
 }
 
-// newCAWithConfig is like newCA, but with the Names and ShadowExperiment of the
-// given configuration.
+// newWeakKeys returns a table of known weak keys with the given keys.
+func newWeakKeys(t testing.TB, keys ...crypto.PublicKey) *weakkeys.Table {
+	t.Helper()
+	var hashes [][sha256.Size]byte
+	for _, key := range keys {
+		h, err := weakkeys.Hash(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, h)
+	}
+	path := filepath.Join(t.TempDir(), "weak-keys")
+	if err := weakkeys.WriteFile(path, hashes); err != nil {
+		t.Fatal(err)
+	}
+	table, err := weakkeys.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
+}
+
+// newCAWithConfig is like newCA, but with the Names, WeakKeys, and
+// ShadowExperiment of the given configuration. The default is a table with no
+// keys.
 func newCAWithConfig(t testing.TB, iss *ca.Issuer, config ca.Config) *ca.CA {
 	t.Helper()
 	accounts := filepath.Join(t.TempDir(), "accounts.db")
 	if err := ca.CreateAccounts(accounts); err != nil {
 		t.Fatal(err)
+	}
+	if config.WeakKeys == nil {
+		config.WeakKeys = newWeakKeys(t)
 	}
 	c, err := ca.New(ca.Config{
 		WritePrefix: "https://magnolia.test/acme",
@@ -94,6 +122,7 @@ func newCAWithConfig(t testing.TB, iss *ca.Issuer, config ca.Config) *ca.CA {
 		Accounts:    accounts,
 		Issuer:      iss,
 		Names:       config.Names,
+		WeakKeys:    config.WeakKeys,
 
 		ShadowExperiment: config.ShadowExperiment,
 	})
@@ -411,6 +440,7 @@ func TestAccountsDatabase(t *testing.T) {
 				Accounts:    accounts,
 				Issuer:      iss,
 				Names:       testNames(t),
+				WeakKeys:    newWeakKeys(t),
 			})
 			if err == nil {
 				c.Close()

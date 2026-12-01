@@ -91,3 +91,39 @@ const (
 		"54c3834233b751d0d7d9b4ba3cbd55eb201655125527b796e2a3854cc930633c" +
 		"84fdf1436f330749d1b73d3a3d333a6c15bb326ffa1aef26c607a2ff5325b1f1"
 )
+
+// Debian weak keys from https://github.com/cabforum/Debian-weak-keys, in hex,
+// and their hashes in https://github.com/CVE-2008-0166/dwk_blocklists.
+const (
+	// le64/2048/2048_1_rnd_le64.key, the modulus.
+	debianRSA2048 = "" +
+		"b6964976d54a0c41772410cb0349f242bfb2475be0941056719e2ce169a92f1b" +
+		"29ef83e38cc43f738c16987ebbd18426daca80724519e1d39a09c7dfb580ed00" +
+		"51870b3ace70666e53482e523f5d63929844b7ada27452ba70a1135ee73fa8f6" +
+		"637441bc6b072d360446643105b717ed5df5b7b9252c87bbec1236cf477fe49c" +
+		"87a5f3f94dcda9ed7fbb35511d69199289e8f558a6bfa8bd00de77d4448120d9" +
+		"5ac8e368a2db88090bb594c97c9b929f7d96b4a991fe5ca7271e31c71eca30ec" +
+		"d2731df9e28c33def35c6fc9400a207888e1cdd810c27d0df957efc9438e741e" +
+		"471ac3d9d33b55e7b4984ff7636f968f8731ceca20efa26e4763cb461d295aa9"
+	debianRSA2048Hash = "ed022c53d3f7a8d41e3240f76d5ad82269197aa07e18b4c5c28331f630f7c7f7"
+
+	// le64/secp256r1/secp256r1_1_rnd_le64.key, the uncompressed point.
+	debianP256 = "" +
+		"04f9d282434687b7a13c0030ff8f516817407a91e6980813af4add47a46c685114" +
+		"fd7d0ba522a32a0005292864fcb84b7c73efead460865b98327893c9074d986b"
+	debianP256Hash = "05590adde115cbb6e4fd46105d98ac6e694f8f78943524ee99a8c08bda9f676d"
+
+	// le64/secp256r1/secp256r1_144_nornd_le64.key, the uncompressed point.
+	// The x-coordinate starts with a zero byte, which is not hashed.
+	debianP256LeadingZero = "" +
+		"0400b0d005c2eb538adb4d67a6a949cbcf2a212c62338948ca61bdf246820efc69" +
+		"647cf8683f5c37d0eaeedc684bc27e0b668b680b8e7955023162f8aa0835d0fb"
+	debianP256LeadingZeroHash = "3e83a6547e1109ad791cdbe6f2c67a9d0f330631245765274b7fa8fb25b5e0c7"
+
+	// be32/secp384r1/secp384r1_1_rnd_be32.key, the uncompressed point.
+	debianP384 = "" +
+		"047460abaef3ab4c36d91d1d6b1e4480b9fc2a27518a7ae57e66e5fc9157c5efb3" +
+		"29cddadcf8760e09b42d0d0832f268133b726fe4dfb14007e145977ab4e959ef" +
+		"24144a9e1646d70ac6acb06232eb0eff68326db4517fc973bc274aae87ff9b56"
+	debianP384Hash = "6111a4b9e301ebc2effe4aadc7a1eba2f4b93636c70074b13cac9b922580c4fd"
+)

@@ -30,6 +30,7 @@ import (
 	"geomys.org/magnolia/internal/caconfig"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/namelists"
+	"geomys.org/magnolia/internal/weakkeys"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -161,12 +162,19 @@ func main() {
 	}
 	magnoliaMetrics.MustRegister(names.Metrics()...)
 	go names.Run(ctx)
+	weakKeys, err := weakkeys.Open(c.WeakKeys, logger)
+	if err != nil {
+		fatalError(logger, "failed to open the table of known weak keys, make it with magnolia-weak-keys", "err", err)
+	}
+	magnoliaMetrics.MustRegister(weakKeys.Metrics()...)
+	go weakKeys.Run(ctx)
 	cc, err := ca.New(ca.Config{
 		WritePrefix:      c.WritePrefix,
 		NonceKey:         nonceKey,
 		Accounts:         c.Accounts,
 		Issuer:           iss,
 		Names:            names,
+		WeakKeys:         weakKeys,
 		ShadowExperiment: c.ShadowExperiment,
 	})
 	if err != nil {

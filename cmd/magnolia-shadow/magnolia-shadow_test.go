@@ -35,6 +35,7 @@ import (
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/namelists"
+	"geomys.org/magnolia/internal/weakkeys"
 )
 
 const (
@@ -129,12 +130,21 @@ func newTestCA(t *testing.T) (addr, dir string) {
 	if err := ca.CreateAccounts(accounts); err != nil {
 		t.Fatal(err)
 	}
+	weakKeysPath := filepath.Join(t.TempDir(), "weak-keys")
+	if err := weakkeys.WriteFile(weakKeysPath, nil); err != nil {
+		t.Fatal(err)
+	}
+	weakKeys, err := weakkeys.Open(weakKeysPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c, err := ca.New(ca.Config{
 		WritePrefix:      testWritePrefix,
 		NonceKey:         bytes.Repeat([]byte{42}, 32),
 		Accounts:         accounts,
 		Issuer:           iss,
 		Names:            namelists.Static(tlds, suffixes, reserved),
+		WeakKeys:         weakKeys,
 		ShadowExperiment: true,
 	})
 	if err != nil {

@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"crypto"
 	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/json/jsontext"
@@ -33,6 +34,7 @@ type CA struct {
 	issuer           *Issuer
 	names            *namelists.Lists
 	shadowExperiment bool
+	weakKeys         *weakkeys.Table
 }
 
 type Config struct {
@@ -41,6 +43,7 @@ type Config struct {
 	Accounts         string           // SQLite database path, created with [CreateAccounts]
 	Issuer           *Issuer          // MTC CA, must run [Issuer.RunSequencer] separately
 	Names            *namelists.Lists // must run [namelists.Lists.Run] separately
+	WeakKeys         *weakkeys.Table  // must run [weakkeys.Table.Run] separately
 	ShadowExperiment bool             // disable the 10-identifier limit per order and the CSR signature check
 }
 
@@ -54,6 +57,9 @@ func New(config Config) (*CA, error) {
 	}
 	if config.Names == nil {
 		return nil, errors.New("missing Names")
+	}
+	if config.WeakKeys == nil {
+		return nil, errors.New("missing WeakKeys")
 	}
 	issuer, err := nonce.NewIssuer(config.NonceKey)
 	if err != nil {
@@ -71,7 +77,24 @@ func New(config Config) (*CA, error) {
 		issuer:           config.Issuer,
 		names:            config.Names,
 		shadowExperiment: config.ShadowExperiment,
+		weakKeys:         config.WeakKeys,
 	}, nil
+}
+
+// checkKey returns an error of type typ if pk, the key of a CSR or of an
+// account, is a weak key.
+func (ca *CA) checkKey(pk crypto.PublicKey, typ string) acmeerrors.Error {
+	if err := weakkeys.Check(pk); err != nil {
+		return acmeerrors.New(typ, 400, "public key is not acceptable: %w", err)
+	}
+	hash, err := weakkeys.Hash(pk)
+	if err != nil {
+		return acmeerrors.New(typ, 400, "public key is not acceptable: %w", err)
+	}
+	if ca.weakKeys.Contains(hash) {
+		return acmeerrors.New(typ, 400, "public key is not acceptable: %w", weakkeys.ErrKnown)
+	}
+	return nil
 }
 
 // parsePrefix parses an absolute https URL prefix without a trailing slash.
@@ -160,8 +183,8 @@ func (ca *CA) handleNewAccount(payload []byte, r *http.Request) (*response, acme
 		}
 		return newAccountExists(acct)
 	}
-	if err := weakkeys.Check(pub); err != nil {
-		return nil, acmeerrors.New("badPublicKey", 400, "public key is not acceptable: %w", err)
+	if err := ca.checkKey(pub, "badPublicKey"); err != nil {
+		return nil, err
 	}
 	kid := ca.writePrefix.String() + "/account/" + rand.Text()
 	acct, created, err := ca.accounts.create(r.Context(), pub, kid)
@@ -250,8 +273,8 @@ func (ca *CA) handleKeyChange(payload []byte, r *http.Request) (*response, acmee
 	if err != nil {
 		return nil, err
 	}
-	if err := weakkeys.Check(newKey); err != nil {
-		return nil, acmeerrors.New("badPublicKey", 400, "public key is not acceptable: %w", err)
+	if err := ca.checkKey(newKey, "badPublicKey"); err != nil {
+		return nil, err
 	}
 	if err := ca.accounts.rekey(r.Context(), kid, oldKey, newKey); err != nil {
 		return nil, err

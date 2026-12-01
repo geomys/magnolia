@@ -4,10 +4,12 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"math/big"
 	"net/http/httptest"
 	"strings"
@@ -125,6 +127,68 @@ func TestFinalizeWeakKeys(t *testing.T) {
 		csr := client.CSR(client.Key("cert"), template)
 		if resp := finalize(client, finalizeURL, csr); resp.StatusCode != 200 {
 			t.Errorf("finalize after weak keys: %d %s", resp.StatusCode, resp.Body)
+		}
+	})
+}
+
+// debianP256Scalar is the private key of a Debian weak key, in hex:
+// le64/secp256r1/secp256r1_144_nornd_le64.key in
+// https://github.com/cabforum/Debian-weak-keys. Its x-coordinate starts with
+// a zero byte.
+const debianP256Scalar = "a71c755dc26eed85df63733b076cd2155b416500845e7c49688dc076ed11c469"
+
+// TestKnownWeakKeys checks that the keys in the table of known weak keys are
+// rejected in CSRs, for new accounts, and in key changes.
+func TestKnownWeakKeys(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		scalar, err := hex.DecodeString(debianP256Scalar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		debianKey, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weakKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+		if err != nil {
+			t.Fatal(err)
+		}
+		iss, _ := newTestIssuer(t)
+		c := newCAWithConfig(t, iss, ca.Config{Names: testNames(t),
+			WeakKeys: newWeakKeys(t, &debianKey.PublicKey, weakKey.PublicKey())})
+		srv := httptest.NewTestServer(t, c.Handler())
+		client := acmetest.NewClient(t, srv.Client(), directoryURL)
+		weak := &acmetest.Key{Name: "weak", Priv: weakKey}
+		client.Keys()["weak"] = weak
+		expect := func(what string, resp *acmetest.Response, typ string) {
+			t.Helper()
+			if resp.StatusCode != 400 || resp.Problem == nil ||
+				resp.Problem.Type != "urn:ietf:params:acme:error:"+typ ||
+				!strings.Contains(resp.Problem.Detail, "public key is in the table of known weak keys") {
+				t.Errorf("%s: got %d %s, want a 400 %s", what, resp.StatusCode, resp.Body, typ)
+			}
+		}
+
+		_, finalizeURL := readyOrder(t, client, "example.org")
+		template := &x509.CertificateRequest{DNSNames: []string{"example.org"}}
+		expect("Debian key CSR", finalize(client, finalizeURL, encodeCSR(t, template, debianKey)), "badCSR")
+		expect("ML-DSA key CSR", finalize(client, finalizeURL, client.CSR(weak, template)), "badCSR")
+		if resp := finalize(client, finalizeURL, client.CSR(client.Key("cert"), template)); resp.StatusCode != 200 {
+			t.Errorf("finalize after weak keys: %d %s", resp.StatusCode, resp.Body)
+		}
+
+		resp := client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: weak, Payload: []byte(`{}`)})
+		expect("new account", resp, "badPublicKey")
+
+		account := client.Key("account")
+		keyChange := func(newKey *acmetest.Key) *acmetest.Response {
+			inner := client.Inner(newKey, client.URL("keyChange"),
+				[]byte(`{"account":"`+account.KID+`","oldKey":`+account.JWK()+`}`))
+			return client.Do(&acmetest.Request{Method: "POST", URL: client.URL("keyChange"), Key: account, Payload: inner})
+		}
+		expect("key change", keyChange(weak), "badPublicKey")
+		if resp := keyChange(client.Key("new")); resp.StatusCode != 200 {
+			t.Errorf("key change after a weak key: %d %s", resp.StatusCode, resp.Body)
 		}
 	})
 }

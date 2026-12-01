@@ -1,6 +1,6 @@
 // Package weakkeys recognizes public keys whose private key is easy to
-// compute, which the Baseline Requirements, Section 6.1.1.3, require a CA to
-// reject.
+// compute, or is known, which the Baseline Requirements, Section 6.1.1.3,
+// require a CA to reject.
 package weakkeys
 
 import (
@@ -29,6 +29,8 @@ var (
 // ECDSA and ML-DSA keys.)
 //
 // Check takes a fraction of a millisecond, even for adversarial keys.
+//
+// Check does NOT check any list of known compromised keys, use [Table].
 func Check(pk crypto.PublicKey) error {
 	switch pk := pk.(type) {
 	case *rsa.PublicKey:
