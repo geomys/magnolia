@@ -101,8 +101,8 @@ type IssuerConfig struct {
 	EvidenceVerifierKey string
 
 	// NotBefore is the UTC date the Seed was generated, such as "2026-11-11".
-	// It is the notBefore of the CA certificate served by magnolia-read-path,
-	// which requires it.
+	// It is the notBefore of the CA certificate served by magnolia-read-path
+	// and printed by magnolia-keygen, which require it.
 	NotBefore string
 
 	// Seed is the path to the PEM file of the secret seed from which the

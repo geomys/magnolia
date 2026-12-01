@@ -184,6 +184,12 @@ func parsePrefix(name, prefix string) (*url.URL, error) {
 	return u, nil
 }
 
+// CACertificate returns the PEM encoded CA certificate of the issuer, which is
+// served at ReadPrefix + "/ca.pem".
+func (rp *ReadPath) CACertificate() []byte {
+	return rp.caPEM
+}
+
 // Metrics returns the metrics to register for this read path.
 func (rp *ReadPath) Metrics() []prometheus.Collector {
 	return []prometheus.Collector{rp.reqCount, rp.reqDuration, rp.resSize}

@@ -1,14 +1,18 @@
 // Command magnolia-keygen creates the keys and logs of a magnolia-ca instance,
-// and prints its public keys.
+// and prints its public keys and CA certificate.
 //
 // It reads the magnolia-ca config file (specified with -c, by default
 // magnolia-ca.yaml), and creates the nonce key, the accounts database, the
 // issuer seed, the lock database, and the logs, if they don't exist yet. It is
-// safe to run again, to print the public keys.
+// safe to run again, to print the public keys and the CA certificate.
 package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +24,7 @@ import (
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/caconfig"
 	"geomys.org/magnolia/internal/lockstep"
+	"geomys.org/magnolia/internal/readpath"
 )
 
 func main() {
@@ -33,6 +38,11 @@ func main() {
 	c, err := caconfig.Load(*configFlag)
 	if err != nil {
 		fatalError(logger, "failed to load config file", "err", err)
+	}
+
+	notBefore, err := c.Issuer.NotBeforeDate()
+	if err != nil {
+		fatalError(logger, "failed to load CA certificate notBefore", "err", err)
 	}
 
 	if err := caconfig.GenerateNonceKey(c.NonceKey); errors.Is(err, fs.ErrExist) {
@@ -107,8 +117,42 @@ func main() {
 		fatalError(logger, "failed to close lock database", "err", err)
 	}
 
+	nonceKey, err := caconfig.ReadNonceKey(c.NonceKey)
+	if err != nil {
+		fatalError(logger, "failed to load nonce key", "err", err)
+	}
+	root, err := os.OpenRoot(c.Issuer.LocalDirectory)
+	if err != nil {
+		fatalError(logger, "failed to open local directory", "err", err)
+	}
+	defer root.Close()
+	rp, err := readpath.New(readpath.Config{
+		CAID:             c.Issuer.CAID,
+		ReadPrefix:       c.Issuer.ReadPrefix,
+		WritePrefix:      c.WritePrefix,
+		NonceKey:         nonceKey,
+		Files:            root.FS(),
+		CAVerifier:       caCosigner.Verifier(),
+		EvidenceVerifier: evidenceSigner.Verifier(),
+		NotBefore:        notBefore,
+	})
+	if err != nil {
+		fatalError(logger, "failed to create read path", "err", err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(caCosigner.Verifier().PublicKey())
+	if err != nil {
+		fatalError(logger, "failed to encode CA cosigner key", "err", err)
+	}
+	caCert, _ := pem.Decode(rp.CACertificate())
+	if caCert == nil {
+		fatalError(logger, "failed to decode CA certificate")
+	}
+
 	fmt.Printf("CA cosigner vkey: %s\n", caCosigner.Verifier())
+	fmt.Printf("CA cosigner SPKI SHA-256: %x\n", sha256.Sum256(spki))
 	fmt.Printf("Evidence log vkey: %s\n", evidenceSigner.Verifier())
+	fmt.Printf("CA certificate:\n%s", rp.CACertificate())
+	fmt.Printf("CA certificate, base64: %s\n", base64.StdEncoding.EncodeToString(caCert.Bytes))
 }
 
 func fatalError(logger *slog.Logger, msg string, args ...any) {

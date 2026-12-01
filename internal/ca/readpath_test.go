@@ -219,6 +219,9 @@ func TestReadPathCertificate(t *testing.T) {
 		if cc := caResp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
 			t.Errorf("ca.pem Cache-Control is %q", cc)
 		}
+		if !bytes.Equal(caBody, rt.rp.CACertificate()) {
+			t.Error("ca.pem is not the CACertificate of the read path")
+		}
 		caCert, err := x509.ParseCertificate(decodeChain(t, caBody, "CERTIFICATE")[0])
 		if err != nil {
 			t.Fatal(err)
