@@ -74,9 +74,10 @@ type Config struct {
 	// When the file is replaced, it is loaded again within a minute.
 	WeakKeys string
 
-	// ShadowExperiment relaxes the CA for the shadow issuance experiment, see
-	// cmd/magnolia-shadow: orders are not limited to 10 identifiers, and the
-	// signatures of CSRs are not verified, so that certificates can be
+	// ShadowExperiment relaxes the CA for the experiments that shadow the
+	// certificates of other CAs, such as cmd/magnolia-shadow and
+	// cmd/magnolia-exchange: orders are not limited to 10 identifiers, and
+	// the signatures of CSRs are not verified, so that certificates can be
 	// requested for keys the client doesn't hold. It must not be set
 	// otherwise.
 	ShadowExperiment bool
