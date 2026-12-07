@@ -53,6 +53,12 @@ type Config struct {
 	// synchronization.
 	CosignerMirrors []*Mirror
 
+	// FollowerMirrors are mirrors that are only meant to be kept up to date,
+	// not to be used for cosignatures, such as the CA's own. The sequencer
+	// never submits to them or waits for them, but only marks them as behind
+	// when the issuance log grows.
+	FollowerMirrors []*Mirror
+
 	// SubtreesSigned, if not nil, is called once for each non-empty sequenced
 	// pool, with the subtree(s) covering the new entries.
 	//
@@ -183,7 +189,7 @@ func CreateLogs(ctx context.Context, config Config, first *PendingLogEntry) erro
 	if err := checkLeaf(first); err != nil {
 		return err
 	}
-	config.CosignerMirrors = nil
+	config.CosignerMirrors, config.FollowerMirrors = nil, nil
 	ls, _, err := LoadLogs(ctx, config)
 	if err != nil {
 		return fmt.Errorf("couldn't load created logs: %w", err)

@@ -14,17 +14,21 @@ import (
 	"golang.org/x/mod/sumdb/tlog"
 )
 
-// A Mirror is a c2sp.org/tlog-mirror mirror producing cosignatures.
+// A Mirror is a c2sp.org/tlog-mirror mirror.
 //
-// If the mirror is current, it's submitted to and kept current by the
+// If a cosigner mirror is current, it's submitted to and kept current by the
 // sequencer. If it falls behind, the sequencer ignores it until [Mirror.Synced]
 // catches it up.
+//
+// The sequencer never submits to a follower mirror. A follower mirror falls
+// behind every time the issuance log grows.
 type Mirror struct {
 	c *tlogmirror.Client
 
-	mu    sync.Mutex
-	state mirrorState
-	size  int64 // -1 if unknown, previous if in flight
+	mu     sync.Mutex
+	state  mirrorState
+	size   int64         // -1 if unknown, previous if in flight
+	behind chan struct{} // closed if state is mirrorBehind
 }
 
 type mirrorState int
@@ -37,7 +41,9 @@ const (
 
 // NewMirror returns a Mirror. It starts with an unknown size.
 func NewMirror(c *tlogmirror.Client) *Mirror {
-	return &Mirror{c: c, size: -1}
+	m := &Mirror{c: c, size: -1, behind: make(chan struct{})}
+	close(m.behind)
+	return m
 }
 
 // Client returns the client of the mirror.
@@ -52,6 +58,24 @@ func (m *Mirror) Behind() (size int64, behind bool) {
 	return m.size, m.state == mirrorBehind
 }
 
+// WaitBehind blocks until the mirror is behind, or ctx is done. It returns
+// the last known size, or -1 if not known.
+func (m *Mirror) WaitBehind(ctx context.Context) (size int64, err error) {
+	for {
+		m.mu.Lock()
+		size, behind, wait := m.size, m.state == mirrorBehind, m.behind
+		m.mu.Unlock()
+		if behind {
+			return size, nil
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
 // Synced asserts the mirror's copy of the issuance log was brought to size,
 // which is presumed to be current. (If it's not, the mirror will be marked as
 // behind again.)
@@ -62,6 +86,7 @@ func (m *Mirror) Synced(size int64) {
 		return
 	}
 	m.state, m.size = mirrorCurrent, size
+	m.behind = make(chan struct{})
 }
 
 // updateCurrent marks the mirror as behind if it was current but doesn't hold
@@ -71,6 +96,7 @@ func (m *Mirror) updateCurrent(size int64) (current bool) {
 	defer m.mu.Unlock()
 	if m.state == mirrorCurrent && m.size != size {
 		m.state = mirrorBehind
+		close(m.behind)
 	}
 	return m.state == mirrorCurrent
 }
@@ -93,6 +119,7 @@ func (m *Mirror) release(size int64) {
 	defer m.mu.Unlock()
 	if size < 0 {
 		m.state, m.size = mirrorBehind, -1
+		close(m.behind)
 	} else {
 		m.state, m.size = mirrorCurrent, size
 	}
@@ -148,8 +175,11 @@ func packageSeq(packages []tlogmirror.Package) iter.Seq2[tlogmirror.Package, err
 }
 
 // updateCurrentMirrors marks the mirrors that fell behind, and returns how many
-// are current now.
+// cosigner mirrors are current now.
 func (ls *Logs) updateCurrentMirrors() (current int) {
+	for _, m := range ls.c.FollowerMirrors {
+		m.updateCurrent(ls.issuanceLog.tree.N)
+	}
 	var n int
 	for _, m := range ls.c.CosignerMirrors {
 		if m.updateCurrent(ls.issuanceLog.tree.N) {

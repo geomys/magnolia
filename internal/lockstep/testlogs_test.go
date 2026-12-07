@@ -93,6 +93,20 @@ func (c *testConfig) addMirror(name string) *testMirror {
 	return m
 }
 
+// addFollower adds a fake follower mirror, which has neither log, to the
+// config.
+func (c *testConfig) addFollower(name string) *testMirror {
+	fake := mirrortest.New(c.t, name)
+	var keys []note.Verifier
+	for _, s := range c.IssuanceSigners {
+		keys = append(keys, s.Verifier())
+	}
+	fake.AddLog(c.IssuanceOrigin, keys...)
+	m := &testMirror{Mirror: lockstep.NewMirror(fake.Client()), Fake: fake}
+	c.FollowerMirrors = append(c.FollowerMirrors, m.Mirror)
+	return m
+}
+
 // subtreesHook is the [lockstep.Config.SubtreesSigned] hook of the test
 // configs. It records the signed subtrees it is called with, unless Err is set,
 // in which case it returns Err.

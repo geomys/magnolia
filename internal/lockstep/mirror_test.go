@@ -2,6 +2,7 @@ package lockstep_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"sync/atomic"
@@ -335,6 +336,165 @@ func TestMirrorNotCurrent(t *testing.T) {
 		// effect.
 		m1.Synced(0)
 		checkCurrent(t, m1, 2)
+	})
+}
+
+// TestMirrorWaitBehind verifies that WaitBehind returns once the sequencer
+// stops submitting to a mirror, with its last known size.
+func TestMirrorWaitBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		config.addMirror("example.com/mirror1")
+		config.addMirror("example.com/mirror2")
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		m1, m2 := config.Mirrors[0], config.Mirrors[1]
+
+		// waitBehind calls WaitBehind in the background. The returned
+		// function reports whether it returned, and checks the size if so.
+		waitBehind := func(ctx context.Context, m *testMirror) (returned func(size int64) bool) {
+			t.Helper()
+			type result struct {
+				size int64
+				err  error
+			}
+			done := make(chan result, 1)
+			go func() {
+				size, err := m.WaitBehind(ctx)
+				done <- result{size, err}
+			}()
+			return func(size int64) bool {
+				t.Helper()
+				synctest.Wait()
+				select {
+				case r := <-done:
+					if r.err != nil || r.size != size {
+						t.Errorf("WaitBehind returned %d, %v, expected %d", r.size, r.err, size)
+					}
+					return true
+				default:
+					return false
+				}
+			}
+		}
+
+		// A new mirror is behind, with an unknown size.
+		if !waitBehind(t.Context(), m1)(-1) {
+			t.Error("WaitBehind is waiting for a new mirror")
+		}
+
+		tl.SyncMirror(m1)
+		tl.SyncMirror(m2)
+		behind1, behind2 := waitBehind(t.Context(), m1), waitBehind(t.Context(), m2)
+		if behind1(0) || behind2(0) {
+			t.Error("WaitBehind returned for a current mirror")
+		}
+
+		// A failed submission leaves the mirror behind, with an unknown size.
+		m2.Fake.Intercept(mirrorDown)
+		addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		m2.Fake.Intercept(nil)
+		if !behind2(-1) {
+			t.Error("WaitBehind is waiting for a mirror whose submission failed")
+		}
+		if behind1(1) {
+			t.Error("WaitBehind returned for a mirror that cosigned the pool")
+		}
+
+		// If a mirror is synced to a tree that is not the latest, it falls
+		// behind at the next sequencing, and that size is its last known size.
+		m2.Synced(0)
+		behind2 = waitBehind(t.Context(), m2)
+		if behind2(0) {
+			t.Error("WaitBehind returned for a mirror that was just synced")
+		}
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		if !behind2(0) {
+			t.Error("WaitBehind is waiting for a mirror that is not at the latest tree")
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := m1.WaitBehind(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("WaitBehind with a canceled context returned %v", err)
+		}
+	})
+}
+
+// TestFollowerMirror verifies that the sequencer never submits to a follower
+// mirror or waits for it, and marks it as behind when the log grows.
+func TestFollowerMirror(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		cosigner := config.addMirror("example.com/cosigner")
+		follower := config.addFollower("example.com/follower")
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		var requests atomic.Int64
+		follower.Fake.Intercept(func(r *http.Request) (status int) {
+			requests.Add(1)
+			return 0
+		})
+
+		// The pool doesn't wait for the follower, which is behind.
+		tl.SyncMirror(cosigner)
+		checkBehind(t, follower, -1)
+		wait := addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		se, err := wait()
+		fatalIfErr(t, err)
+		for _, sig := range se.Subtree.Signatures {
+			if sig.Cosigner == follower.Client().Verifier().Name() {
+				t.Error("the subtree has a signature by the follower mirror")
+			}
+		}
+		synctest.Wait()
+		tl.CheckLog(1)
+		tl.CheckMirror(cosigner, 1)
+		if n := requests.Load(); n != 0 {
+			t.Errorf("the sequencer made %d requests to the follower mirror", n)
+		}
+
+		// While a follower is at the latest tree, a sequencing leaves it
+		// alone.
+		requests.Store(0)
+		tl.SyncMirror(follower)
+		syncRequests := requests.Swap(0)
+		if syncRequests == 0 {
+			t.Fatal("the follower mirror was synced with no requests")
+		}
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		checkCurrent(t, follower, 1)
+		wait = addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		_, err = wait()
+		fatalIfErr(t, err)
+		synctest.Wait()
+		// One sequencing grows the log, and the next sequencing marks the
+		// follower as behind.
+		checkCurrent(t, follower, 1)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		checkBehind(t, follower, 1)
+		tl.CheckLog(2)
+		tl.CheckMirror(follower, 1)
+		if n := requests.Load(); n != 0 {
+			t.Errorf("the sequencer made %d requests to the follower mirror", n)
+		}
+	})
+
+	// With only follower mirrors, pools don't wait for any mirror.
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		follower := config.addFollower("example.com/follower")
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		wait := addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		se, err := wait()
+		fatalIfErr(t, err)
+		if n := len(se.Subtree.Signatures); n != 1 {
+			t.Errorf("the subtree has %d signatures, expected one", n)
+		}
+		tl.CheckLog(1)
+		tl.CheckMirror(follower, 0)
 	})
 }
 
