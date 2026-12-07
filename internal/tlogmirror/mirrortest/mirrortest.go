@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -202,7 +201,7 @@ func (m *Mirror) Sync(t testing.TB, checkpoint []byte, tiles torchwood.TileReade
 	// start.
 	start, ticket := old, []byte(nil)
 	for range 10 {
-		_, err := c.AddEntries(ctx, checkpoint, start, ticket, tilePackages(ctx, cp.Tree, start, tiles, hashes))
+		_, err := c.AddEntries(ctx, checkpoint, start, ticket, tlogmirror.PackagesFromTiles(ctx, cp.Tree, start, tiles))
 		if stand, ok := errors.AsType[*tlogmirror.EntriesError](err); ok && stand.Size == cp.N {
 			start, ticket = stand.Next, stand.Ticket
 			continue
@@ -248,52 +247,6 @@ func (fetch fetchedTiles) SaveTiles(tiles []tlog.Tile, data [][]byte) {}
 
 func (fetch fetchedTiles) ReadEndpoint(ctx context.Context, path string) ([]byte, error) {
 	return fetch(ctx, path)
-}
-
-// tilePackages returns the canonical sequence of entry packages for the
-// entries from start to the size of tree, read from tiles.
-func tilePackages(ctx context.Context, tree tlog.Tree, start int64, tiles torchwood.TileReader, hashes tlog.HashReader) iter.Seq2[tlogmirror.Package, error] {
-	return func(yield func(tlogmirror.Package, error) bool) {
-		for pos := start; pos < tree.N; {
-			tileStart := pos - pos%torchwood.TileWidth
-			end := min(tree.N, tileStart+torchwood.TileWidth)
-			p, err := tilePackage(ctx, tree, tileStart, pos, end, tiles, hashes)
-			if !yield(p, err) || err != nil {
-				return
-			}
-			pos = end
-		}
-	}
-}
-
-// tilePackage returns the entry package for the entries [start, end) of the
-// tile that starts at tileStart.
-func tilePackage(ctx context.Context, tree tlog.Tree, tileStart, start, end int64, tiles torchwood.TileReader, hashes tlog.HashReader) (tlogmirror.Package, error) {
-	tile := tlog.Tile{H: torchwood.TileHeight, L: -1, N: tileStart / torchwood.TileWidth, W: int(end - tileStart)}
-	data, err := tiles.ReadTiles(ctx, []tlog.Tile{tile})
-	if err != nil {
-		return tlogmirror.Package{}, err
-	}
-	if len(data) != 1 {
-		return tlogmirror.Package{}, fmt.Errorf("got %d tiles, expected one", len(data))
-	}
-	var p tlogmirror.Package
-	bundle := data[0]
-	for i := tileStart; i < end; i++ {
-		var e []byte
-		e, bundle, err = torchwood.ReadTileEntry(bundle)
-		if err != nil {
-			return tlogmirror.Package{}, fmt.Errorf("entry %d: %w", i, err)
-		}
-		if i >= start {
-			p.Entries = append(p.Entries, e)
-		}
-	}
-	p.Proof, err = torchwood.ProveSubtree(tree.N, tileStart, end, hashes)
-	if err != nil {
-		return tlogmirror.Package{}, err
-	}
-	return p, nil
 }
 
 // handle returns the handler of an endpoint. It reads the whole request

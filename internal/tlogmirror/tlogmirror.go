@@ -151,6 +151,58 @@ type Package struct {
 	Proof   torchwood.SubtreeProof
 }
 
+// PackagesFromTiles returns the canonical sequence of entry packages for the
+// entries from start to the size of tree. It reads the entries from the tiles
+// of the log, one entry bundle at a time.
+//
+// tiles must return entry bundles (tiles with level -1) uncompressed. The
+// hashes are verified against tree, but the entries are not: the mirror
+// checks them against the proof of their package.
+func PackagesFromTiles(ctx context.Context, tree tlog.Tree, start int64, tiles torchwood.TileReader) iter.Seq2[Package, error] {
+	hashes := torchwood.TileHashReaderWithContext(ctx, tree, tiles)
+	return func(yield func(Package, error) bool) {
+		for pos := start; pos < tree.N; {
+			tileStart := pos - pos%torchwood.TileWidth
+			end := min(tree.N, tileStart+torchwood.TileWidth)
+			p, err := packageFromTile(ctx, tree, tileStart, pos, end, tiles, hashes)
+			if !yield(p, err) || err != nil {
+				return
+			}
+			pos = end
+		}
+	}
+}
+
+// packageFromTile returns the entry package for the entries [start, end) of
+// the tile that starts at tileStart.
+func packageFromTile(ctx context.Context, tree tlog.Tree, tileStart, start, end int64, tiles torchwood.TileReader, hashes tlog.HashReader) (Package, error) {
+	tile := tlog.Tile{H: torchwood.TileHeight, L: -1, N: tileStart / torchwood.TileWidth, W: int(end - tileStart)}
+	data, err := tiles.ReadTiles(ctx, []tlog.Tile{tile})
+	if err != nil {
+		return Package{}, err
+	}
+	if len(data) != 1 {
+		return Package{}, fmt.Errorf("got %d tiles, expected one", len(data))
+	}
+	var p Package
+	bundle := data[0]
+	for i := tileStart; i < end; i++ {
+		var e []byte
+		e, bundle, err = torchwood.ReadTileEntry(bundle)
+		if err != nil {
+			return Package{}, fmt.Errorf("entry %d: %w", i, err)
+		}
+		if i >= start {
+			p.Entries = append(p.Entries, e)
+		}
+	}
+	p.Proof, err = torchwood.ProveSubtree(tree.N, tileStart, end, hashes)
+	if err != nil {
+		return Package{}, err
+	}
+	return p, nil
+}
+
 // maxPackages is the maximum number of entry packages in a request.
 const maxPackages = 32
 
