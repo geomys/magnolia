@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"crypto/mldsa"
+
+	"filippo.io/torchwood"
 )
 
 func TestKeyFiles(t *testing.T) {
@@ -226,6 +230,66 @@ func TestSigners(t *testing.T) {
 	} {
 		if _, _, err := c.Signers(); err == nil {
 			t.Errorf("Signers succeeded with %+v", c)
+		}
+	}
+}
+
+func TestMirrorClients(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := torchwood.NewCosignatureSigner("oid/1.3.6.1.4.1.66252.99999.3", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vkey := signer.Verifier().String()
+
+	path := filepath.Join(t.TempDir(), "magnolia-ca.yaml")
+	if err := os.WriteFile(path, []byte(`
+issuer:
+  mirrors:
+    - cosigner: true
+      submissionprefix: https://mirror1.example.com/submit
+      verifierkey: `+vkey+`
+    - submissionprefix: https://mirror2.example.com
+      verifierkey: `+vkey+`
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := c.Issuer.MirrorClients(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clients) != 2 {
+		t.Fatalf("got %d clients, expected 2", len(clients))
+	}
+	if !c.Issuer.Mirrors[0].Cosigner || c.Issuer.Mirrors[1].Cosigner {
+		t.Errorf("unexpected Cosigner values in %+v", c.Issuer.Mirrors)
+	}
+	for i, client := range clients {
+		if got := client.Verifier().String(); got != vkey {
+			t.Errorf("mirror %d: verifier key is %s, expected %s", i, got, vkey)
+		}
+	}
+
+	if clients, err := (&IssuerConfig{}).MirrorClients(nil); err != nil || len(clients) != 0 {
+		t.Errorf("no mirrors: got %d clients, %v", len(clients), err)
+	}
+	for name, m := range map[string]MirrorConfig{
+		"no key":          {SubmissionPrefix: "https://mirror.example.com/submit"},
+		"invalid key":     {SubmissionPrefix: "https://mirror.example.com/submit", VerifierKey: "mirror.example.com+abcd"},
+		"no prefix":       {VerifierKey: vkey},
+		"trailing slash":  {SubmissionPrefix: "https://mirror.example.com/submit/", VerifierKey: vkey},
+		"not an http URL": {SubmissionPrefix: "mirror.example.com/submit", VerifierKey: vkey},
+	} {
+		ic := &IssuerConfig{Mirrors: []MirrorConfig{c.Issuer.Mirrors[0], m}}
+		if _, err := ic.MirrorClients(nil); err == nil {
+			t.Errorf("%s: MirrorClients returned no error", name)
 		}
 	}
 }

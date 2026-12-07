@@ -30,6 +30,7 @@ import (
 	"geomys.org/magnolia/internal/caconfig"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/namelists"
+	"geomys.org/magnolia/internal/synchronizer"
 	"geomys.org/magnolia/internal/weakkeys"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -120,6 +121,23 @@ func main() {
 		fatalError(issuerLogger, "failed to open lock database", "err", err)
 	}
 	magnoliaMetrics.MustRegister(signer.Metrics()...)
+	mirrorClients, err := c.Issuer.MirrorClients(&http.Client{
+		Timeout:   30 * time.Second,
+		Transport: userAgentTransport{},
+	})
+	if err != nil {
+		fatalError(issuerLogger, "failed to configure mirrors", "err", err)
+	}
+	var mirrors, cosignerMirrors, followerMirrors []*lockstep.Mirror
+	for i, mc := range mirrorClients {
+		m := lockstep.NewMirror(mc)
+		mirrors = append(mirrors, m)
+		if c.Issuer.Mirrors[i].Cosigner {
+			cosignerMirrors = append(cosignerMirrors, m)
+		} else {
+			followerMirrors = append(followerMirrors, m)
+		}
+	}
 	iss, err := ca.LoadIssuer(ctx, ca.IssuerConfig{
 		CAID:       c.Issuer.CAID,
 		ReadPrefix: c.Issuer.ReadPrefix,
@@ -132,6 +150,8 @@ func main() {
 			IssuanceVerifiers: []*torchwood.CosignatureVerifier{caCosigner.Verifier()},
 			EvidenceOrigin:    c.Issuer.EvidenceOrigin,
 			EvidenceVerifiers: []*torchwood.CosignatureVerifier{evidenceSigner.Verifier()},
+			CosignerMirrors:   cosignerMirrors,
+			FollowerMirrors:   followerMirrors,
 		},
 		SequencingPeriod: c.Issuer.SequencingPeriod(),
 	})
@@ -140,6 +160,17 @@ func main() {
 	} else if err != nil {
 		fatalError(issuerLogger, "failed to load issuer", "err", err)
 	}
+	mirrorSync, err := synchronizer.New(synchronizer.Config{
+		Logger:  issuerLogger,
+		Mirrors: mirrors,
+		Signer:  signer,
+		Backend: backend,
+	})
+	if err != nil {
+		fatalError(issuerLogger, "failed to create mirror synchronizer", "err", err)
+	}
+	magnoliaMetrics.MustRegister(mirrorSync.Metrics()...)
+	go mirrorSync.Run(ctx)
 
 	nonceKey, err := caconfig.ReadNonceKey(c.NonceKey)
 	if err != nil {
@@ -254,6 +285,16 @@ func main() {
 	}
 
 	os.Exit(1)
+}
+
+// userAgentTransport is the default transport, with a User-Agent that tells
+// the operator of a mirror who is submitting to it.
+type userAgentTransport struct{}
+
+func (userAgentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("User-Agent", "geomys.org/magnolia")
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func fatalError(logger *slog.Logger, msg string, args ...any) {

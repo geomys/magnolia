@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"time"
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/durable"
 	"geomys.org/magnolia/internal/immutable"
+	"geomys.org/magnolia/internal/tlogmirror"
 	"golang.org/x/crypto/hkdf"
 	"gopkg.in/yaml.v3"
 )
@@ -135,6 +137,28 @@ type IssuerConfig struct {
 	// Since the pool is sequenced every Period, it works as a qps limit. Zero
 	// means no limit.
 	PoolSize int
+
+	// Mirrors are the c2sp.org/tlog-mirror mirrors the issuance log is uploaded
+	// to. If there is at least one Cosigner, every certificate will have a
+	// cosignature by one of them. The others are only kept up to date, and
+	// never hold back issuance.
+	Mirrors []MirrorConfig
+}
+
+type MirrorConfig struct {
+	// Cosigner is whether the cosignatures of the mirror go in certificates.
+	// It must not be set for a mirror operated by the CA.
+	Cosigner bool
+
+	// SubmissionPrefix is the URL of the mirror's submission prefix, such
+	// as "https://mirror.example.com", without a trailing slash.
+	SubmissionPrefix string
+
+	// VerifierKey is the verifier key of the mirror's cosigner. A Cosigner
+	// is named "oid/1.3.6.1.4.1." followed by its trust anchor ID.
+	//
+	// TODO: fetch these from cosigners.json.
+	VerifierKey string
 }
 
 // Load reads and parses a configuration file. Unknown keys are rejected.
@@ -264,6 +288,27 @@ func (c *IssuerConfig) Verifiers() (caCosigner, evidenceLog *torchwood.Cosignatu
 		return nil, nil, err
 	}
 	return caCosigner, evidenceLog, nil
+}
+
+// MirrorClients returns a client for each of Mirrors, in order. The clients
+// make their requests with hc.
+func (c *IssuerConfig) MirrorClients(hc *http.Client) ([]*tlogmirror.Client, error) {
+	var clients []*tlogmirror.Client
+	for i, m := range c.Mirrors {
+		if m.VerifierKey == "" {
+			return nil, fmt.Errorf("mirror %d: missing VerifierKey", i)
+		}
+		v, err := torchwood.NewCosignatureVerifier(m.VerifierKey)
+		if err != nil {
+			return nil, fmt.Errorf("mirror %d: invalid VerifierKey: %w", i, err)
+		}
+		client, err := tlogmirror.NewClient(m.SubmissionPrefix, v, hc)
+		if err != nil {
+			return nil, fmt.Errorf("mirror %d (%s): %w", i, v.Name(), err)
+		}
+		clients = append(clients, client)
+	}
+	return clients, nil
 }
 
 // parseVerifierKey parses the verifier key in the named field, which must be
