@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -277,7 +278,18 @@ func (m *Mirror) handle(endpoint func(w http.ResponseWriter, r *http.Request, bo
 
 var emptyTreeHash, _ = tlog.TreeHash(0, nil)
 
+// isText reports whether the request has a text/plain body. The fake mirror
+// requires it for the textual requests, like some real mirrors do.
+func isText(r *http.Request) bool {
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return contentType == "text/plain"
+}
+
 func (m *Mirror) addCheckpoint(w http.ResponseWriter, r *http.Request, body []byte) {
+	if !isText(r) {
+		http.Error(w, "wrong content type", http.StatusUnsupportedMediaType)
+		return
+	}
 	head, signed, ok := bytes.Cut(body, []byte("\n\n"))
 	if !ok {
 		http.Error(w, "missing checkpoint", http.StatusBadRequest)
@@ -559,6 +571,10 @@ func (m *Mirror) signatureLines(signed []byte) string {
 }
 
 func (m *Mirror) signSubtree(w http.ResponseWriter, r *http.Request, body []byte) {
+	if !isText(r) {
+		http.Error(w, "wrong content type", http.StatusUnsupportedMediaType)
+		return
+	}
 	head, signed, ok := bytes.Cut(body, []byte("\n\n"))
 	if !ok {
 		http.Error(w, "missing checkpoint", http.StatusBadRequest)

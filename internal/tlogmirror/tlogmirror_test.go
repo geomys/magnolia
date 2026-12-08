@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -532,6 +533,42 @@ func TestRejected(t *testing.T) {
 		_, err = c.AddEntries(t.Context(), checkpoint, 5, nil, seq(pkgs))
 		expectStatus(t, err, http.StatusServiceUnavailable)
 		l.checkMirror(m, 5, 5)
+	})
+}
+
+// TestContentTypes checks the Content-Type of the requests. The textual ones
+// are text/plain, which some mirrors require.
+func TestContentTypes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newTestLog(t)
+		m, c := newTestMirror(t, l)
+		var mu sync.Mutex
+		got := make(map[string]string)
+		m.Intercept(func(r *http.Request) (status int) {
+			mu.Lock()
+			defer mu.Unlock()
+			got[path.Base(r.URL.Path)] = r.Header.Get("Content-Type")
+			return 0
+		})
+		l.grow(5)
+		cosigned := l.upload(c, 0, 5)
+		hash, err := torchwood.SubtreeHash(0, 4, l.hashes)
+		fatalIfErr(t, err)
+		proof, err := torchwood.ProveSubtree(5, 0, 4, l.hashes)
+		fatalIfErr(t, err)
+		_, err = c.SignSubtree(t.Context(), cosigned, 0, 4, hash, proof)
+		fatalIfErr(t, err)
+
+		mu.Lock()
+		defer mu.Unlock()
+		want := map[string]string{
+			"add-checkpoint": "text/plain",
+			"add-entries":    "application/octet-stream",
+			"sign-subtree":   "text/plain",
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("got Content-Types %v, expected %v", got, want)
+		}
 	})
 }
 

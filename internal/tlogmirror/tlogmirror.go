@@ -117,7 +117,7 @@ func (c *Client) AddCheckpoint(ctx context.Context, old int64, proof tlog.TreePr
 	body.WriteString("\n")
 	body.Write(checkpoint)
 
-	resp, err := c.post(ctx, "add-checkpoint", body.Bytes(), nil)
+	resp, err := c.post(ctx, "add-checkpoint", body.Bytes(), textHeader)
 	if err != nil {
 		return err
 	}
@@ -371,7 +371,7 @@ func (c *Client) SignSubtree(ctx context.Context, cosigned []byte, start, end in
 	body.WriteString("\n")
 	body.Write(cosigned)
 
-	resp, err := c.post(ctx, "sign-subtree", body.Bytes(), nil)
+	resp, err := c.post(ctx, "sign-subtree", body.Bytes(), textHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -467,6 +467,11 @@ type response struct {
 func (r *response) statusError() error {
 	return &StatusError{StatusCode: r.status, Body: r.body}
 }
+
+// textHeader is the header of the requests with a textual body, add-checkpoint
+// and sign-subtree. The specifications don't ask for a Content-Type, but some
+// mirrors require it.
+var textHeader = http.Header{"Content-Type": {"text/plain"}}
 
 // post sends a POST request to an endpoint of the mirror, and returns the
 // response, whatever its status.
