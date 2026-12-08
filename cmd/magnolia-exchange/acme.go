@@ -112,9 +112,9 @@ func newACMEClient(ctx context.Context, hc *http.Client, directoryURL string, re
 	return c, nil
 }
 
-// issue obtains a certificate for the identifiers, which must match those of
-// the CSR template, and for the public key with the DER SubjectPublicKeyInfo
-// spki. It returns once the certificate is issued, with its URL, without
+// issue obtains a certificate for the identifiers and for the public key with
+// the DER SubjectPublicKeyInfo spki. The identifiers must match the CSR
+// template. It returns once the certificate is issued, with its URL, without
 // downloading it.
 func (c *acmeClient) issue(ctx context.Context, ids []identifier, template *x509.CertificateRequest, spki []byte) (string, error) {
 	var order struct {
@@ -262,8 +262,8 @@ func (c *acmeClient) post(ctx context.Context, endpoint, url string, payload []b
 		return nil, err
 	}
 	resp, err := c.do(ctx, endpoint, http.MethodPost, url, body)
-	// Nonces left unspent for too long, or across a restart of the CA, are
-	// rejected, along with a fresh one to retry with.
+	// The CA rejects a nonce that was left unspent for too long, or across a
+	// restart of the CA. The rejection comes with a fresh nonce for a retry.
 	if p, ok := errors.AsType[*problem](err); ok && p.Name() == "badNonce" && resp.header.Get("Replay-Nonce") != "" {
 		body, err = c.sign(url, resp.header.Get("Replay-Nonce"), payload)
 		if err != nil {

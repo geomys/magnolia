@@ -296,8 +296,8 @@ func (c *Client) AddEntries(ctx context.Context, checkpoint []byte, start int64,
 			if err != nil || cosigned != nil {
 				return cosigned, err
 			}
-			// The upload only goes on if the mirror saved exactly what it
-			// was sent, towards the same checkpoint.
+			// The upload only goes on if the mirror saved exactly the
+			// packages of the request, towards the same checkpoint.
 			if info.Size != cp.N || info.Next != end {
 				return nil, info
 			}
@@ -333,9 +333,9 @@ func (c *Client) AddEntries(ctx context.Context, checkpoint []byte, start int64,
 	return nil, info
 }
 
-// cosigned returns the checkpoint with the given text and, as its only
-// signature, the mirror's cosignature from sigs, the signature lines of a
-// response. Lines from other keys are ignored.
+// cosigned returns the checkpoint with the given text, with the mirror's
+// cosignature as its only signature. The cosignature comes from sigs, the
+// signature lines of a response. Lines from other keys are ignored.
 func (c *Client) cosigned(text, sigs string) ([]byte, error) {
 	n, err := note.Open([]byte(text+"\n"+sigs), note.VerifierList(c.verifier))
 	if err != nil {

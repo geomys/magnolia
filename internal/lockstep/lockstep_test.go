@@ -379,7 +379,8 @@ func TestStagingReplicasFailure(t *testing.T) {
 }
 
 // hangingBackend is a [lockstep.Backend] whose uploads only return when their
-// context ends, with its error, which is sent to canceled.
+// context ends. Each upload returns the error of its context, and also sends
+// that error to canceled.
 type hangingBackend struct {
 	lockstep.Backend
 	canceled chan error
@@ -753,8 +754,8 @@ func TestSubmissionDuringSequencing(t *testing.T) {
 }
 
 // TestWaitDuringSequencing verifies that entries can be collected while the
-// next pool is being sequenced, which replaces the edge tiles their inclusion
-// proofs are computed from.
+// next pool is being sequenced. Sequencing replaces the edge tiles, and the
+// inclusion proofs of the entries are computed from those tiles.
 func TestWaitDuringSequencing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tl := NewEmptyTestLogs(t)

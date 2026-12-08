@@ -371,8 +371,8 @@ func TestBadResponses(t *testing.T) {
 		lists, stop := open(t, dir, u)
 		synctest.Wait()
 
-		// Responses that don't look like the list they are supposed to be
-		// don't replace it, in memory or on disk.
+		// If a response doesn't look like the expected list, it doesn't
+		// replace the list, in memory or on disk.
 		ipv4, ipv6 := u.bodies[ipv4URL], u.bodies[ipv6URL]
 		truncated := func(data []byte, before string) []byte {
 			t.Helper()

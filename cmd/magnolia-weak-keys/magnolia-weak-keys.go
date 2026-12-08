@@ -17,8 +17,8 @@
 // The -badkeys flag adds the keys of a blocklist of https://badkeys.info, which
 // has the Debian weak keys and many other keys with a known private key.
 // https://update.badkeys.info/v0/badkeysdata.json has the URL of the latest
-// one, which is compressed with xz, and its SHA-256, which magnolia-weak-keys
-// prints for comparison.
+// blocklist and its SHA-256. The blocklist is compressed with xz.
+// magnolia-weak-keys prints the SHA-256 of the file it reads, for comparison.
 //
 // The ECDSA P-256 and P-384 keys with a private key of 1 to 255, or its
 // negative, are always in the table. So are the ML-DSA keys with a seed that

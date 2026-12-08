@@ -54,8 +54,8 @@ type mirroredLog struct {
 	// entries are the entries of the log and the pending entries. Its length
 	// is the next entry.
 	entries [][]byte
-	// tickets are the checkpoints a ticket was handed out for. A ticket is
-	// the only way to upload up to a checkpoint that is no longer pending.
+	// tickets maps each ticket handed out to its checkpoint. A ticket is the
+	// only way to upload up to a checkpoint that is no longer pending.
 	tickets map[string]*checkpoint
 }
 
@@ -127,8 +127,9 @@ func (m *Mirror) Size(origin string) int64 {
 	return l.mirror.N
 }
 
-// Entries returns the entries of a log the mirror holds, which can be more
-// than those of its mirror checkpoint while an upload is incomplete.
+// Entries returns the entries of a log that the mirror holds. While an upload
+// is incomplete, the mirror can hold more entries than its mirror checkpoint
+// has.
 func (m *Mirror) Entries(origin string) [][]byte {
 	m.t.Helper()
 	m.mu.Lock()

@@ -92,7 +92,7 @@ func main() {
 	os.Exit(exitCode)
 }
 
-// kind is a kind of file to prune, and what a run removed of it.
+// kind is a kind of file to prune, with the outcome of pruning it in a run.
 type kind struct {
 	name  string
 	prune func(context.Context, *prune.Config) (prune.Stats, error)

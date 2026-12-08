@@ -421,9 +421,9 @@ func TestFinalizeAbandoned(t *testing.T) {
 	})
 }
 
-// TestFinalizeOrderExpired verifies that an entry that waits to be sequenced
-// for longer than the lifetime of its order is issued anyway, although the
-// certificate can't be retrieved, and that issuance carries on after it.
+// TestFinalizeOrderExpired verifies that if an entry waits to be sequenced for
+// longer than the lifetime of its order, the entry is issued anyway, although
+// the certificate can't be retrieved, and that issuance carries on after it.
 func TestFinalizeOrderExpired(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()

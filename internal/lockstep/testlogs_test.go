@@ -382,9 +382,9 @@ func ReloadLogs(t testing.TB, tl *TestLogs) *TestLogs {
 	}
 }
 
-// SyncMirror stands in for whatever brings mirrors up to date: it uploads to
-// the mirror what it is missing of the issuance log, up to the checkpoint
-// committed to the signer, and tells the sequencer.
+// SyncMirror stands in for the synchronizer. It uploads the missing entries
+// of the issuance log to the mirror, up to the checkpoint committed to the
+// signer, and tells the sequencer.
 func (tl *TestLogs) SyncMirror(m *testMirror) {
 	t := tl.t
 	t.Helper()
@@ -643,9 +643,9 @@ func (tl *TestLogs) checkEntry(t testing.TB, e *lockstep.PendingLogEntry, expect
 	tl.sequenced.m[se.Index] = e
 }
 
-// checkSubtree verifies that se is included in its signed subtree, which is
-// cosigned by the issuance signers, and by one of the mirrors if there are
-// any, and was passed to SubtreesSigned.
+// checkSubtree verifies that se is included in its signed subtree. It also
+// verifies that the subtree is cosigned by the issuance signers, and by one
+// of the mirrors if there are any, and that it was passed to SubtreesSigned.
 func (tl *TestLogs) checkSubtree(se lockstep.SequencedEntry) {
 	t := tl.t
 	t.Helper()

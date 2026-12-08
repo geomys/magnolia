@@ -36,7 +36,7 @@ type Config struct {
 	EvidenceVerifier *torchwood.CosignatureVerifier
 }
 
-// Stats is what a run removed.
+// Stats counts the files, directories, and bytes that a run removed.
 type Stats struct {
 	Files int64
 	Dirs  int64
@@ -95,7 +95,7 @@ func Certificates(ctx context.Context, c *Config) (Stats, error) {
 var splitCertDirs = []string{"tbs", "standalone", "landmark"}
 
 // removeCerts removes the directory dir, the certificate files in it, and the
-// directories they are grouped in. top is set for a certs/<date> directory.
+// directories that group them. top is set for a certs/<date> directory.
 func (c *Config) removeCerts(ctx context.Context, dir string, top bool, st *Stats) error {
 	if err := ctx.Err(); err != nil {
 		return err

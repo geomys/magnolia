@@ -402,8 +402,9 @@ func parseLeaf(t *testing.T, der []byte) *x509.Certificate {
 	return cert
 }
 
-// TestKeys checks that the certificates have the public key of the submitted
-// ones, whatever its type, if the profile of the CA allows it.
+// TestKeys checks that each certificate has the public key of the submitted
+// certificate, whatever the type of the key, if the profile of the CA allows
+// that type.
 func TestKeys(t *testing.T) {
 	caAddr, dir := newTestCA(t)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)

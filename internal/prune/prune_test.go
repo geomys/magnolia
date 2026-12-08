@@ -322,8 +322,8 @@ func TestCertificatesClock(t *testing.T) {
 		}
 		d.expect(files...)
 
-		// A checkpoint from the wrong log, or signed by the wrong key, is not
-		// one to go by.
+		// A checkpoint from the wrong log, or signed by the wrong key, must
+		// not be trusted.
 		d.signLog("issuance", testEvidenceOrigin, d.ca, 2)
 		if _, err := prune.Certificates(t.Context(), d.config); err == nil {
 			t.Error("checkpoint of the wrong log is not an error")

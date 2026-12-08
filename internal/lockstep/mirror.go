@@ -128,8 +128,8 @@ func (m *Mirror) release(size int64) {
 // mirrorTimeout is how long a submission to a single mirror can take.
 const mirrorTimeout = 3 * time.Second
 
-// A submission is what brings a mirror from one tree of the issuance log to
-// the next, and gets it to cosign the subtrees covering the new entries.
+// A submission brings a mirror from one tree of the issuance log to the next,
+// and gets the mirror to cosign the subtrees covering the new entries.
 type submission struct {
 	oldSize, newSize int64
 	// checkpoint is the signed checkpoint of the new tree.
@@ -145,8 +145,8 @@ type submission struct {
 // packages for the last len(leaves) entries of the tree of size end.
 //
 // The first package might start in the middle of a tile. Its proof is for the
-// subtree that starts with the tile, which r can hash because the hashes of a
-// partial tile are all on the right edge of the tree it belongs to.
+// subtree that starts with the tile. r can hash that subtree, because the
+// hashes of a partial tile are all on the right edge of the tree.
 func entryPackages(end int64, leaves [][]byte, r tlog.HashReader) ([]tlogmirror.Package, error) {
 	start := end - int64(len(leaves))
 	var packages []tlogmirror.Package

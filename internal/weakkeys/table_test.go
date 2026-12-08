@@ -303,7 +303,7 @@ func TestTableReload(t *testing.T) {
 			t.Errorf("%v reload errors, want 2", n)
 		}
 
-		// A file with the cookie of the loaded one is not loaded.
+		// If a file has the same cookie as the loaded table, it is not loaded.
 		if err := WriteFile(path, [][sha256.Size]byte{testHash(4)}); err != nil {
 			t.Fatal(err)
 		}

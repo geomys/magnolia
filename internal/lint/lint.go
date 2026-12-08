@@ -62,7 +62,7 @@ func PreIssuance() (*Linter, error) {
 	return newLinter(config{}, true)
 }
 
-// A Cosigner is a cosigner whose signatures standalone certificates carry.
+// A Cosigner is a cosigner. Standalone certificates carry its signatures.
 type Cosigner struct {
 	ID  mtc.TrustAnchorID
 	Key *mldsa.PublicKey
@@ -110,9 +110,9 @@ type Subtree struct {
 	Hash       tlog.Hash
 }
 
-// Landmark returns a Linter for landmark-relative certificates of one
-// landmark, whose two landmark subtrees (draft-ietf-plants-merkle-tree-certs-07,
-// Section 6.4.1) are given.
+// Landmark returns a Linter for the landmark-relative certificates of one
+// landmark. subtrees are the two landmark subtrees of that landmark
+// (draft-ietf-plants-merkle-tree-certs-07, Section 6.4.1).
 func Landmark(subtrees [2]Subtree) (*Linter, error) {
 	c := config{Mode: "landmark"}
 	for _, s := range subtrees {

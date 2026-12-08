@@ -103,9 +103,9 @@ func fakeMirror(t testing.TB, m *lockstep.Mirror) *mirrortest.Mirror {
 	return fake.(*mirrortest.Mirror)
 }
 
-// syncTestMirrors stands in for whatever brings mirrors up to date: it
-// uploads the issuance log to the mirrors the issuer is not submitting to,
-// up to the checkpoint committed to the signer, and tells the issuer.
+// syncTestMirrors stands in for the synchronizer: it uploads the issuance log
+// to the mirrors that are behind, up to the checkpoint committed to the
+// signer, and tells the issuer.
 func syncTestMirrors(t testing.TB, config ca.IssuerConfig) {
 	t.Helper()
 	checkpoint, _, err := config.Logs.Signer.Checkpoints(t.Context())

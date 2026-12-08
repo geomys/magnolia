@@ -50,8 +50,9 @@ func CACertificate(t *CATemplate) ([]byte, error) {
 	if t.CAID == (TrustAnchorID{}) {
 		return nil, errors.New("missing CA ID")
 	}
-	// The serial number is the binary representation of the CA ID, which
-	// RFC 5280, Section 4.1.2.2 limits to a positive integer of 20 octets.
+	// The serial number is the binary representation of the CA ID. RFC 5280,
+	// Section 4.1.2.2 limits serial numbers to positive integers of up to 20
+	// octets.
 	serial := new(big.Int).SetBytes(t.CAID.Bytes())
 	if serial.Sign() <= 0 || len(t.CAID.Bytes()) > 19 {
 		return nil, fmt.Errorf("CA ID %v can't be a serial number", t.CAID)

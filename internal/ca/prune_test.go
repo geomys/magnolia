@@ -16,7 +16,7 @@ import (
 )
 
 // prune runs every kind of pruning on the local directory of the issuer, and
-// returns what they removed in total.
+// returns the sum of their Stats.
 func (rt *readPathTest) prune() prune.Stats {
 	rt.t.Helper()
 	root, err := os.OpenRoot(rt.dir)

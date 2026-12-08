@@ -87,9 +87,9 @@ func (ord *order) expiry() time.Time {
 	return ord.created.Add(3 * time.Hour)
 }
 
-// challengeTypes returns the challenge types offered for id, in the sequence
-// they are listed in its authorization. Wildcard names can only be validated
-// with DNS-based methods (BRs 3.2.2.4).
+// challengeTypes returns the challenge types offered for id, in the same
+// sequence as the challenges of its authorization. Wildcard names can only be
+// validated with DNS-based methods (BRs 3.2.2.4).
 func challengeTypes(id identifier) []string {
 	switch {
 	case id.Type == "ip":

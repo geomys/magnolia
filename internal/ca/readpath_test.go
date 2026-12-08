@@ -305,8 +305,8 @@ func TestReadPathCertificateExpired(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// The certificate is served until the end of the day it expires on,
-		// which is the date in its URL.
+		// The certificate expires on the date in its URL, and is served until
+		// the end of that day.
 		midnight := cert.NotAfter.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
 		if date := midnight.AddDate(0, 0, -1).Format(time.DateOnly); !strings.Contains(certURL, "/"+date+"/") {
 			t.Fatalf("certificate URL %s doesn't have date %s", certURL, date)

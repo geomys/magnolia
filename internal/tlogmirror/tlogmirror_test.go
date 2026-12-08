@@ -90,7 +90,7 @@ func (l *testLog) checkpoint(size int64) []byte {
 	return signed
 }
 
-// proof returns the consistency proof from the tree of size old to the one
+// proof returns the consistency proof from the tree of size old to the tree
 // of the given size.
 func (l *testLog) proof(old, size int64) tlog.TreeProof {
 	l.t.Helper()
@@ -128,8 +128,8 @@ func seq(pkgs []tlogmirror.Package) iter.Seq2[tlogmirror.Package, error] {
 	}
 }
 
-// upload brings a mirror whose copy of the log has size old to the given
-// size, and returns the cosigned checkpoint.
+// upload brings a mirror from size old to the given size, and returns the
+// cosigned checkpoint.
 func (l *testLog) upload(c *tlogmirror.Client, old, size int64) []byte {
 	l.t.Helper()
 	checkpoint := l.checkpoint(size)
@@ -323,9 +323,9 @@ func TestManyPackages(t *testing.T) {
 	})
 }
 
-// TestTicket checks that an upload that takes several requests sends the
-// mirror's ticket back, by making the ticket the only thing that lets it
-// finish: the pending checkpoint moves on between two requests.
+// TestTicket checks that an upload of several requests sends the mirror's
+// ticket back. The pending checkpoint moves on between two requests, so the
+// upload can only finish with the ticket.
 func TestTicket(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newTestLog(t)
@@ -381,7 +381,7 @@ func TestCheckpointConflict(t *testing.T) {
 		}
 		l.checkMirror(m, 5, 5)
 
-		// The size from the conflict is the one that works.
+		// An upload from the size in the conflict succeeds.
 		cosigned := l.upload(c, 5, 10)
 		l.checkCosigned(c, 10, cosigned)
 	})
@@ -417,7 +417,7 @@ func TestEntriesConflict(t *testing.T) {
 			t.Errorf("got %v, expected the mirror to point at size %d and entry 5", err, size)
 		}
 
-		// Where the mirror says it stands is what works.
+		// An upload from the next entry the mirror reported succeeds.
 		cosigned, err := c.AddEntries(t.Context(), checkpoint, stand.Next, stand.Ticket, seq(l.packages(stand.Next, size)))
 		fatalIfErr(t, err)
 		l.checkCosigned(c, size, cosigned)
@@ -815,7 +815,7 @@ func TestMalformedResponses(t *testing.T) {
 		m, c := newCannedMirror(t, newTestSigner(t, testMirror).Verifier())
 
 		// An upload only goes on to its next request if the mirror saved
-		// exactly what it was sent, towards the same checkpoint.
+		// exactly the packages of the request, towards the same checkpoint.
 		info := func(size, next int64) string {
 			return fmt.Sprintf("%d\n%d\n%s\n", size, next, base64.StdEncoding.EncodeToString([]byte("ticket")))
 		}

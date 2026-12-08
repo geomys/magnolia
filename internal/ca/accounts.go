@@ -329,9 +329,9 @@ func (s *accountStore) deactivate(ctx context.Context, kid string) acmeerrors.Er
 	return nil
 }
 
-// rekey replaces the key of the account at kid, which must be oldKey, with
-// newKey. If newKey already belongs to an account, the badPublicKey error
-// carries that account's URL in a Location header.
+// rekey replaces the key of the account at kid with newKey. The key being
+// replaced must be oldKey. If newKey already belongs to an account, the
+// badPublicKey error carries that account's URL in a Location header.
 func (s *accountStore) rekey(ctx context.Context, kid string, oldKey, newKey *mldsa.PublicKey) acmeerrors.Error {
 	conn, err := take(ctx, s.pool)
 	if err != nil {

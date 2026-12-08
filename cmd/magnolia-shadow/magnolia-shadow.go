@@ -103,9 +103,10 @@ func main() {
 		Handler:      sh.Handler(),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 5 * time.Second,
-		// Longer than the reverse proxy keeps idle connections for, so that
-		// it's never this side that closes a connection a submission is being
-		// sent on, which the proxy would turn into an error.
+		// This is longer than the idle connection timeout of the reverse
+		// proxy, so the proxy is always the first to close an idle
+		// connection. If this side closed a connection while the proxy was
+		// sending a submission on it, the proxy would return an error.
 		IdleTimeout: 5 * time.Minute,
 		ErrorLog: slog.NewLogLogger(logger.Handler().WithAttrs(
 			[]slog.Attr{slog.String("source", "http")},
@@ -372,7 +373,7 @@ func identifiers(cert *x509.Certificate) []identifier {
 	return ids
 }
 
-// result returns the label an issuance that ended with err is counted under:
+// result returns the metrics label for an issuance that ended with err:
 // "issued", the short name of the ACME error type returned by the CA,
 // "timeout", "transport" for requests that got no response, or "protocol" for
 // responses that are not what an ACME client expects.
