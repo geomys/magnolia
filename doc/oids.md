@@ -38,4 +38,12 @@ Shadow issuance experiment, a load test.
 https://shadow.exp.magnolia-ca.dev/66252.99999.1
 ```
 
+## 66252.99999.2
+
+ACME CA that validates nothing, for testing ACME clients.
+
+```
+https://insecure.exp.magnolia-ca.dev/66252.99999.2
+```
+
 [testing mirroring cosigner]: https://groups.google.com/a/chromium.org/g/mtcs/c/pn-h-vY9JhE

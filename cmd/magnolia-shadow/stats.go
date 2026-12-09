@@ -129,7 +129,6 @@ func (m *metrics) record(result string, elapsed time.Duration) {
 
 // summary is the data of the home page.
 type summary struct {
-	Directory string
 	LogID     string
 	PublicKey string
 
@@ -244,7 +243,6 @@ func (m *metrics) summary() *summary {
 func (sh *shadow) handleHome(w http.ResponseWriter, r *http.Request) {
 	p := message.NewPrinter(language.English)
 	s := sh.metrics.summary()
-	s.Directory = sh.client.directoryURL
 	s.LogID = sh.signer.LogID()
 	s.PublicKey = sh.signer.PublicKey()
 	s.InFlight = p.Sprintf("%d", len(sh.inflight))
@@ -278,8 +276,8 @@ p { overflow-wrap: anywhere; }
 
 <p>This is not a Certificate Transparency log, and it logs nothing. Every
 certificate submitted to its add-chain endpoint gets a throwaway SCT, and then
-a Merkle Tree Certificate with the same names and a random ML-DSA-44 key is
-requested from the ACME server at {{.Directory}}, as a load test.
+a Merkle Tree Certificate with the same names and the same public key is
+issued, as a load test.
 
 <h2>Certificates issued per second, last minute</h2>
 

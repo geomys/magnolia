@@ -626,7 +626,6 @@ func TestHome(t *testing.T) {
 	ex.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	for _, want := range []string{
 		"curl -L --data-binary @fullchain.pem \\\n    https://example.com/exchange",
-		testWritePrefix + "/directory",
 		`<form id="form">`,
 	} {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {

@@ -85,10 +85,9 @@ func (m *metrics) record(result string) {
 
 // summary is the data of the home page.
 type summary struct {
-	Host      string
-	Directory string
-	Uptime    string
-	Results   []resultSummary
+	Host    string
+	Uptime  string
+	Results []resultSummary
 }
 
 type resultSummary struct {
@@ -117,7 +116,6 @@ func (m *metrics) summary() *summary {
 func (ex *exchange) handleHome(w http.ResponseWriter, r *http.Request) {
 	s := ex.metrics.summary()
 	s.Host = r.Host
-	s.Directory = ex.client.directoryURL
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	if err := homeTemplate.Execute(w, s); err != nil {
@@ -138,25 +136,37 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: right; font-weight: normal; padding: 0; }
 th:first-child, td:first-child { text-align: left; }
 p { overflow-wrap: anywhere; }
-textarea, button, input { font: inherit; }
-textarea { display: block; box-sizing: border-box; width: 100%; height: 16rem; white-space: pre; }
+form { display: flex; flex-direction: column; align-items: flex-start; gap: 1rem; }
+form div { align-self: stretch; }
+form > label { display: flex; align-items: center; gap: 1ch; }
+textarea, button, input, ::file-selector-button { font: inherit; }
+textarea { display: block; box-sizing: border-box; width: 100%; height: 16rem; margin: 0.25rem 0 0; white-space: pre; }
+button, ::file-selector-button { padding: 0 1ch; line-height: normal; }
+::file-selector-button { margin: 0 1ch 0 0; }
+input[type=checkbox] { margin: 0; }
 pre { overflow-x: auto; }
 </style>
 
 <h1>magnolia-exchange</h1>
 
 <p>This is an experiment that exchanges a valid certificate for a Merkle Tree
-Certificate with the same names and the same public key, from the ACME server
-at {{.Directory}}. The Merkle Tree Certificate is for testing only.
+Certificate with the same names and the same public key.
+
+<p>The Merkle Tree Certificate is for testing only. Its issuer is in the test
+root store of the Chrome Quantum-resistant Root Program, which Chrome Canary
+trusts only once it is enabled, following the
+<a href="https://googlechrome.github.io/chromerootprogram/cqrp/testing/">testing instructions</a>.
 
 <h2>Exchange a certificate</h2>
 
 <form id="form">
-<p><label for="chain">PEM certificate and its chain</label>
+<div>
+<label for="chain">PEM certificate and its chain</label>
 <textarea id="chain" required spellcheck="false" autocomplete="off" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
-<p><input type="file" id="file" aria-label="PEM file of the certificate and its chain">
-<p><label><input type="checkbox" id="properties"> with its certificate properties</label>
-<p><button>Exchange</button>
+</div>
+<input type="file" id="file" aria-label="PEM file of the certificate and its chain">
+<label><input type="checkbox" id="properties"> produce a chain including certificate properties</label>
+<button>Exchange</button>
 </form>
 
 <p id="status" role="status">
@@ -209,7 +219,7 @@ document.getElementById("form").addEventListener("submit", async (e) => {
 <pre>curl -L --data-binary @fullchain.pem \
     https://{{.Host}}/exchange</pre>
 
-<p>To get the certificate along with its properties, ask for them.
+<p>To get the certificate along with its properties:
 
 <pre>curl -L --data-binary @fullchain.pem \
     -H "Accept: application/pem-certificate-chain-with-properties" \
