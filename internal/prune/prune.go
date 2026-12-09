@@ -82,21 +82,16 @@ func Certificates(ctx context.Context, c *Config) (Stats, error) {
 			continue
 		}
 		name := filepath.Join("certs", date)
-		if err := c.removeCerts(ctx, name, true, &st); err != nil {
+		if err := c.removeCerts(ctx, name, &st); err != nil {
 			errs = append(errs, fmt.Errorf("failed to remove %s: %w", name, err))
 		}
 	}
 	return st, errors.Join(errs...)
 }
 
-// splitCertDirs are the directories of a certs/<date> directory that hold the
-// certificates that are split in a file for the TBSCertificate and one for
-// each proof, rather than stored in one file.
-var splitCertDirs = []string{"tbs", "standalone", "landmark"}
-
 // removeCerts removes the directory dir, the certificate files in it, and the
-// directories that group them. top is set for a certs/<date> directory.
-func (c *Config) removeCerts(ctx context.Context, dir string, top bool, st *Stats) error {
+// directories that group them.
+func (c *Config) removeCerts(ctx context.Context, dir string, st *Stats) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -107,8 +102,8 @@ func (c *Config) removeCerts(ctx context.Context, dir string, top bool, st *Stat
 	for _, entry := range entries {
 		name := filepath.Join(dir, entry)
 
-		if isGroup(entry) || top && slices.Contains(splitCertDirs, entry) {
-			if err := c.removeCerts(ctx, name, false, st); err != nil {
+		if isGroup(entry) {
+			if err := c.removeCerts(ctx, name, st); err != nil {
 				return err
 			}
 			continue

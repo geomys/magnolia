@@ -182,7 +182,6 @@ func TestCertificates(t *testing.T) {
 		kept := []string{
 			// Certificates that expired less than a day before today.
 			"certs/2000-01-09/001-AAAAAAAA",
-			"certs/2000-01-09/tbs/001-BBBBBBBB",
 			"certs/2000-01-10/002-AAAAAAAA",
 			"certs/2000-01-17/x001/x234/567-AAAAAAAA",
 			// Not dates.
@@ -203,14 +202,6 @@ func TestCertificates(t *testing.T) {
 			"certs/2000-01-07/x001/000-CCCCCCCC",
 			"certs/2000-01-07/x001/x234/567-DDDDDDDD",
 			"certs/2000-01-07/x001/x234/.567-DDDDDDDD4057926228",
-			// Certificates split in a file for the TBSCertificate and one for
-			// each proof.
-			"certs/2000-01-07/tbs/002-EEEEEEEE",
-			"certs/2000-01-07/tbs/x001/x234/568-FFFFFFFF",
-			"certs/2000-01-07/standalone/002-EEEEEEEE",
-			"certs/2000-01-07/standalone/x001/x234/568-FFFFFFFF",
-			"certs/2000-01-07/landmark/x001/x234/568-FFFFFFFF",
-			"certs/1999-12-31/tbs/001-22227777",
 		)
 
 		st, err := prune.Certificates(t.Context(), d.config)
@@ -218,7 +209,7 @@ func TestCertificates(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.expect(kept...)
-		if st.Files != 12 || st.Dirs != 15 || st.Bytes != 12*int64(len("contents")) {
+		if st.Files != 6 || st.Dirs != 4 || st.Bytes != 6*int64(len("contents")) {
 			t.Errorf("removed %+v", st)
 		}
 
@@ -251,19 +242,14 @@ func TestCertificatesUnexpected(t *testing.T) {
 			"certs/2000-01-07/001-AAAAAAA",
 			"certs/2000-01-07/x01/001-AAAAAAAA",
 			"certs/2000-01-08/.001-AAAAAAAA.swp",
-			// The directories of split certificates are only expected in the
-			// directory of a date.
-			"certs/1999-12-31/x001/tbs/001-AAAAAAAA",
 		}
 		d.write(kept...)
 		d.write(
 			"certs/2000-01-02/001-AAAAAAAA",
 			"certs/2000-01-03/001-AAAAAAAA",
-			"certs/2000-01-03/tbs/001-AAAAAAAA",
 			"certs/2000-01-04/001-AAAAAAAA",
 			"certs/2000-01-05/001-AAAAAAAA",
 			"certs/2000-01-05/x001/000-AAAAAAAA",
-			"certs/1999-12-31/001-AAAAAAAA",
 		)
 		// A directory where a file should be.
 		if err := os.MkdirAll(filepath.Join(d.dir, "certs/2000-01-01/001-AAAAAAAA"), 0o755); err != nil {
@@ -275,7 +261,7 @@ func TestCertificatesUnexpected(t *testing.T) {
 		if err == nil {
 			t.Fatal("unexpected entries are not an error")
 		}
-		for _, date := range []string{"1999-12-31", "2000-01-01", "2000-01-03", "2000-01-04",
+		for _, date := range []string{"2000-01-01", "2000-01-03", "2000-01-04",
 			"2000-01-05", "2000-01-06", "2000-01-07", "2000-01-08"} {
 			if !strings.Contains(err.Error(), "certs/"+date) {
 				t.Errorf("error doesn't mention %s: %v", date, err)
