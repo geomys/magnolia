@@ -7,14 +7,14 @@ import (
 )
 
 // TestPropertyListExample encodes the example CertificatePropertyList of
-// draft-ietf-tls-trust-anchor-ids-06, Section 7.4: trust anchor ID 32473.1,
-// groups 2187.2.{100-200} and 32473.3.{42-}.{100-200}, and negotiation.
+// draft-ietf-tls-trust-anchor-ids-08, Section 7.3: trust anchor ID 32473.1,
+// and groups 2187.2.{100-200} and 32473.3.{42-}.{100-200}.
 func TestPropertyListExample(t *testing.T) {
-	want := "ACoAAAAEgf1ZAQABABoAGAmRC5ELAgJkgUgNgf1Zgf1ZAwMqgGSBSAACAAA="
+	want := "ACYAAAAEgf1ZAQABABoAGAmRC5ELAgJkgUgNgf1Zgf1ZAwMqgGSBSA=="
 	got, err := propertyList(MustParseTrustAnchorID("32473.1").Bytes(), [][]byte{
 		{0x91, 0x0b, 0x91, 0x0b, 2, 2, 100, 0x81, 0x48},
 		{0x81, 0xfd, 0x59, 0x81, 0xfd, 0x59, 3, 3, 42, 0x80, 100, 0x81, 0x48},
-	}, true)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
