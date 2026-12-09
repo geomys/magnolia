@@ -37,8 +37,11 @@ type Issuer struct {
 	readPrefix *url.URL
 	period     time.Duration
 	caID       mtc.TrustAnchorID
-	preLint    *lint.Linter
-	postLint   *lint.Linter
+	lint       *lint.Linter
+
+	// lintCAs and lintMirrors are the cosigners of the standalone
+	// certificates, for the post-issuance lint.
+	lintCAs, lintMirrors []lint.Cosigner
 }
 
 type IssuerConfig struct {
@@ -134,22 +137,19 @@ func newIssuer(c *IssuerConfig) (*Issuer, error) {
 	}) {
 		return nil, fmt.Errorf("issuance log verifiers must include the CA cosigner %q", oidPrefix+caID.String())
 	}
-	preLint, err := lint.PreIssuance()
-	if err != nil {
-		return nil, err
-	}
-	postLint, err := lint.Standalone(lintCAs, lintMirrors)
+	linter, err := lint.New()
 	if err != nil {
 		return nil, err
 	}
 	return &Issuer{
-		logger:     c.Logs.Logger,
-		backend:    c.Logs.Backend,
-		readPrefix: readPrefix,
-		period:     c.SequencingPeriod,
-		caID:       caID,
-		preLint:    preLint,
-		postLint:   postLint,
+		logger:      c.Logs.Logger,
+		backend:     c.Logs.Backend,
+		readPrefix:  readPrefix,
+		period:      c.SequencingPeriod,
+		caID:        caID,
+		lint:        linter,
+		lintCAs:     lintCAs,
+		lintMirrors: lintMirrors,
 	}, nil
 }
 
@@ -212,7 +212,7 @@ func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []s
 	if err != nil {
 		return 0, acmeerrors.New("rejectedIdentifier", 400, "couldn't build certificate: %w", err)
 	}
-	if err := iss.preLint.Lint(tbs); err != nil {
+	if err := iss.lint.PreIssuance(tbs); err != nil {
 		return 0, acmeerrors.Internal("pre-issuance lint failed: %w", err)
 	}
 	entry, err := mtc.LogEntry(tbs)
@@ -252,7 +252,7 @@ func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []s
 	if err != nil {
 		return 0, acmeerrors.Internal("couldn't assemble certificate: %w", err)
 	}
-	if err := iss.postLint.Lint(cert); err != nil {
+	if err := iss.lint.Standalone(cert, iss.lintCAs, iss.lintMirrors); err != nil {
 		// TODO: increment a metric, and trigger a page alert.
 		iss.logger.ErrorContext(ctx, "post-issuance lint failed", "index", se.Index, "err", err)
 		return 0, acmeerrors.Internal("post-issuance lint failed: %w", err)

@@ -17,7 +17,6 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmetest"
-	"geomys.org/magnolia/internal/lint"
 	"geomys.org/magnolia/internal/mtc"
 	"geomys.org/magnolia/internal/readpath"
 )
@@ -30,7 +29,7 @@ type readPathTest struct {
 	rp     *readpath.ReadPath
 	client *http.Client
 	acme   *acmetest.Client
-	lint   *lint.Linter
+	lint   func(der []byte) error // lints a standalone certificate
 
 	caVerifier       *torchwood.CosignatureVerifier
 	evidenceVerifier *torchwood.CosignatureVerifier
@@ -72,12 +71,9 @@ func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest
 	mux.Handle("magnolia.test/", newTestCAWithIssuer(t, iss))
 	mux.Handle("read.magnolia.test/", rp.Handler())
 	srv := httptest.NewTestServer(t, mux)
-	linter, err := lint.Standalone(lintCosigners(t, config.Logs))
-	if err != nil {
-		t.Fatal(err)
-	}
 	return &readPathTest{
-		t: t, dir: dir, rp: rp, client: srv.Client(), lint: linter,
+		t: t, dir: dir, rp: rp, client: srv.Client(),
+		lint:             func(der []byte) error { return lintStandalone(t, config.Logs, der) },
 		caVerifier:       config.Logs.IssuanceVerifiers[0],
 		evidenceVerifier: config.Logs.EvidenceVerifiers[0],
 		acme:             acmetest.NewClient(t, srv.Client(), directoryURL),
@@ -197,7 +193,7 @@ func TestReadPathCertificate(t *testing.T) {
 			t.Errorf("missing index link: %q", resp.Header.Values("Link"))
 		}
 		der := decodeChain(t, body, "CERTIFICATE")[0]
-		if err := rt.lint.Lint(der); err != nil {
+		if err := rt.lint(der); err != nil {
 			t.Error(err)
 		}
 		cert, err := x509.ParseCertificate(der)

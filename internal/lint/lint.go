@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"text/template"
 
 	"geomys.org/magnolia/internal/mtc"
@@ -51,15 +52,41 @@ func hasMLDSAKey(cert *zx509.Certificate) bool {
 //
 // A Linter is safe for concurrent use.
 type Linter struct {
-	registry    zlintlint.Registry
-	preIssuance bool
+	registry zlintlint.Registry
+
+	// preIssuance, standalone, and landmark are the configurations of the
+	// last certificate linted by each method.
+	preIssuance, standalone, landmark configMemo
 }
 
-// PreIssuance returns a Linter for TBSCertificates before their entry is added
-// to the log, as returned by [mtc.TBSCertificate]. Lint builds the certificate
-// with [mtc.PlaceholderProof].
-func PreIssuance() (*Linter, error) {
-	return newLinter(config{}, true)
+// New returns a Linter.
+func New() (*Linter, error) {
+	// Filter fails if any excluded name is not a registered lint, which
+	// catches lints renamed or removed by zlint updates.
+	registry, err := zlintlint.GlobalRegistry().Filter(zlintlint.FilterOptions{
+		ExcludeNames: slices.Sorted(maps.Keys(ignored)),
+		ExcludeSources: []zlintlint.LintSource{
+			// Magnolia doesn't issue EV certificates.
+			zlintlint.CABFEVGuidelines,
+			// Magnolia doesn't use the ETSI EN 319 412-5 qcStatements extension.
+			zlintlint.EtsiEsi,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("filtering zlint registry: %w", err)
+	}
+	return &Linter{registry: registry}, nil
+}
+
+// PreIssuance lints a TBSCertificate before its entry is added to the log, as
+// returned by [mtc.TBSCertificate]. It builds the certificate with
+// [mtc.PlaceholderProof]. It returns an [*Error] if any lint fails.
+func (l *Linter) PreIssuance(tbs []byte) error {
+	cert, err := mtc.Certificate(tbs, mtc.PlaceholderProof())
+	if err != nil {
+		return fmt.Errorf("building placeholder certificate: %w", err)
+	}
+	return l.lint(cert, config{}, &l.preIssuance)
 }
 
 // A Cosigner is a cosigner. Standalone certificates carry its signatures.
@@ -68,22 +95,23 @@ type Cosigner struct {
 	Key *mldsa.PublicKey
 }
 
-// Standalone returns a Linter for standalone certificates, which must carry
-// valid cosignatures from all of cas and, if there are any mirrors, from at
-// least one of them. Cosignatures from additional mirrors must be valid too.
-func Standalone(cas, mirrors []Cosigner) (*Linter, error) {
+// Standalone lints a standalone certificate, which must carry valid
+// cosignatures from all of cas and, if there are any mirrors, from at least
+// one of them. Cosignatures from additional mirrors must be valid too. It
+// returns an [*Error] if any lint fails.
+func (l *Linter) Standalone(cert []byte, cas, mirrors []Cosigner) error {
 	if len(cas) == 0 {
-		return nil, errors.New("no CA cosigners")
+		return errors.New("no CA cosigners")
 	}
 	c := config{Mode: "standalone"}
 	var err error
 	if c.Cosigners, err = configCosigners(cas); err != nil {
-		return nil, err
+		return err
 	}
 	if c.Mirrors, err = configCosigners(mirrors); err != nil {
-		return nil, err
+		return err
 	}
-	return newLinter(c, false)
+	return l.lint(cert, c, &l.standalone)
 }
 
 func configCosigners(cosigners []Cosigner) ([]configCosigner, error) {
@@ -110,17 +138,18 @@ type Subtree struct {
 	Hash       tlog.Hash
 }
 
-// Landmark returns a Linter for the landmark-relative certificates of one
-// landmark. subtrees are the two landmark subtrees of that landmark
-// (draft-ietf-plants-merkle-tree-certs-07, Section 6.4.1).
-func Landmark(subtrees [2]Subtree) (*Linter, error) {
+// Landmark lints a landmark-relative certificate of one landmark. subtrees
+// are the two landmark subtrees of that landmark
+// (draft-ietf-plants-merkle-tree-certs-07, Section 6.4.1). It returns an
+// [*Error] if any lint fails.
+func (l *Linter) Landmark(cert []byte, subtrees [2]Subtree) error {
 	c := config{Mode: "landmark"}
 	for _, s := range subtrees {
 		c.Subtrees = append(c.Subtrees, configSubtree{
 			Start: s.Start, End: s.End, Hash: hex.EncodeToString(s.Hash[:]),
 		})
 	}
-	return newLinter(c, false)
+	return l.lint(cert, c, &l.landmark)
 }
 
 // config is the configuration of e_mtc_proof_verifies.
@@ -162,48 +191,57 @@ End = {{.End}}
 Hash = "{{.Hash}}"
 {{end}}`))
 
-func newLinter(c config, preIssuance bool) (*Linter, error) {
-	// Filter fails if any excluded name is not a registered lint, which
-	// catches lints renamed or removed by zlint updates.
-	registry, err := zlintlint.GlobalRegistry().Filter(zlintlint.FilterOptions{
-		ExcludeNames: slices.Sorted(maps.Keys(ignored)),
-		ExcludeSources: []zlintlint.LintSource{
-			// Magnolia doesn't issue EV certificates.
-			zlintlint.CABFEVGuidelines,
-			// Magnolia doesn't use the ETSI EN 319 412-5 qcStatements extension.
-			zlintlint.EtsiEsi,
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("filtering zlint registry: %w", err)
-	}
-	var toml strings.Builder
-	if err := configTemplate.Execute(&toml, c); err != nil {
-		return nil, fmt.Errorf("rendering zlint configuration: %w", err)
-	}
-	zc, err := zlintlint.NewConfigFromString(toml.String())
-	if err != nil {
-		return nil, fmt.Errorf("parsing zlint configuration: %w", err)
-	}
-	registry.SetConfiguration(zc)
-	return &Linter{registry: registry, preIssuance: preIssuance}, nil
+// A configured is a registry with the configuration of one certificate.
+type configured struct {
+	zlintlint.Registry
+	config zlintlint.Configuration
 }
 
-// Lint lints der, which is a TBSCertificate for a [PreIssuance] Linter and a
-// Certificate otherwise. It returns an [*Error] if any lint fails.
-func (l *Linter) Lint(der []byte) error {
-	if l.preIssuance {
-		cert, err := mtc.Certificate(der, mtc.PlaceholderProof())
-		if err != nil {
-			return fmt.Errorf("building placeholder certificate: %w", err)
-		}
-		der = cert
+func (c configured) GetConfiguration() zlintlint.Configuration { return c.config }
+
+// A configMemo remembers the zlint configuration of the last certificate.
+// Consecutive certificates mostly have the same cosigners or subtrees, and
+// parsing the configuration of a certificate with three cosigners takes a
+// third as long as linting it.
+type configMemo struct {
+	last atomic.Pointer[parsedConfig]
+}
+
+type parsedConfig struct {
+	toml   string
+	config zlintlint.Configuration
+}
+
+// parse returns the zlint configuration for c.
+func (m *configMemo) parse(c config) (zlintlint.Configuration, error) {
+	var b strings.Builder
+	if err := configTemplate.Execute(&b, c); err != nil {
+		return zlintlint.Configuration{}, fmt.Errorf("rendering zlint configuration: %w", err)
+	}
+	toml := b.String()
+	if last := m.last.Load(); last != nil && last.toml == toml {
+		return last.config, nil
+	}
+	zc, err := zlintlint.NewConfigFromString(toml)
+	if err != nil {
+		return zlintlint.Configuration{}, fmt.Errorf("parsing zlint configuration: %w", err)
+	}
+	m.last.Store(&parsedConfig{toml, zc})
+	return zc, nil
+}
+
+// lint lints a Certificate, with c as the configuration of
+// e_mtc_proof_verifies. m is the memo of the calling method.
+func (l *Linter) lint(der []byte, c config, m *configMemo) error {
+	zc, err := m.parse(c)
+	if err != nil {
+		return err
 	}
 	cert, err := zx509.ParseCertificate(der)
 	if err != nil {
 		return fmt.Errorf("parsing certificate: %w", err)
 	}
-	rs := zlint.LintCertificateEx(cert, l.registry)
+	rs := zlint.LintCertificateEx(cert, configured{l.registry, zc})
 	var failed []Result
 	for name, r := range rs.Results {
 		switch r.Status {

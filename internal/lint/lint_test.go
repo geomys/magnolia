@@ -165,12 +165,12 @@ func failedLints(t *testing.T, err error) []string {
 }
 
 func TestPreIssuance(t *testing.T) {
-	l, err := PreIssuance()
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Run("ML-DSA-44", func(t *testing.T) {
-		if err := l.Lint(testTBS(t, testTemplate(t, mldsa.MLDSA44()))); err != nil {
+		if err := l.PreIssuance(testTBS(t, testTemplate(t, mldsa.MLDSA44()))); err != nil {
 			t.Error(err)
 		}
 	})
@@ -178,7 +178,7 @@ func TestPreIssuance(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tmpl := testTemplate(t, mldsa.MLDSA44())
 			tmpl.PublicKey = key
-			if err := l.Lint(testTBS(t, tmpl)); err != nil {
+			if err := l.PreIssuance(testTBS(t, tmpl)); err != nil {
 				t.Error(err)
 			}
 		})
@@ -244,7 +244,7 @@ func TestKeyEncodingLint(t *testing.T) {
 
 	// mtc.TBSCertificate doesn't encode other ML-DSA parameter sets, so swap
 	// the SubjectPublicKeyInfo of an ML-DSA-44 key for an ML-DSA-65 one.
-	l, err := PreIssuance()
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,27 +270,27 @@ func TestKeyEncodingLint(t *testing.T) {
 	b.AddASN1(cryptobyte_asn1.SEQUENCE, func(b *cryptobyte.Builder) {
 		b.AddBytes(bytes.Replace(fields, spki44, spki65, 1))
 	})
-	names := failedLints(t, l.Lint(b.BytesOrPanic()))
+	names := failedLints(t, l.PreIssuance(b.BytesOrPanic()))
 	if !slices.Equal(names, []string{name}) {
 		t.Errorf("failed lints for an ML-DSA-65 key are %v, want %s", names, name)
 	}
 }
 
 func TestPreIssuanceFailure(t *testing.T) {
-	l, err := PreIssuance()
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tmpl := testTemplate(t, mldsa.MLDSA44())
 	tmpl.IPAddresses = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
-	names := failedLints(t, l.Lint(testTBS(t, tmpl)))
+	names := failedLints(t, l.PreIssuance(testTBS(t, tmpl)))
 	if !slices.Contains(names, "e_ext_san_contains_reserved_ip") {
 		t.Errorf("failed lints %v don't include e_ext_san_contains_reserved_ip", names)
 	}
 }
 
 func TestPreIssuanceRejectsCertificate(t *testing.T) {
-	l, err := PreIssuance()
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestPreIssuanceRejectsCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Lint(cert); err == nil {
+	if err := l.PreIssuance(cert); err == nil {
 		t.Error("linted a Certificate as a TBSCertificate")
 	}
 }
@@ -309,49 +309,48 @@ func TestStandalone(t *testing.T) {
 	ca := newTestCosigner(t, "66252.1")
 	other := newTestCosigner(t, "66252.2")
 	mirror2 := newTestCosigner(t, "66252.3")
-	l, err := Standalone([]Cosigner{ca.Cosigner}, []Cosigner{mirror.Cosigner, mirror2.Cosigner})
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
+	}
+	lint := func(cert []byte) error {
+		return l.Standalone(cert, []Cosigner{ca.Cosigner}, []Cosigner{mirror.Cosigner, mirror2.Cosigner})
 	}
 	tbs := testTBS(t, testTemplate(t, mldsa.MLDSA44()))
 
 	t.Run("valid", func(t *testing.T) {
-		if err := l.Lint(standaloneCert(t, tbs, mirror, ca)); err != nil {
+		if err := lint(standaloneCert(t, tbs, mirror, ca)); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("extra cosigner", func(t *testing.T) {
-		if err := l.Lint(standaloneCert(t, tbs, mirror, ca, other)); err != nil {
+		if err := lint(standaloneCert(t, tbs, mirror, ca, other)); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("other mirror", func(t *testing.T) {
-		if err := l.Lint(standaloneCert(t, tbs, ca, mirror2)); err != nil {
+		if err := lint(standaloneCert(t, tbs, ca, mirror2)); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("both mirrors", func(t *testing.T) {
-		if err := l.Lint(standaloneCert(t, tbs, mirror, ca, mirror2)); err != nil {
+		if err := lint(standaloneCert(t, tbs, mirror, ca, mirror2)); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("missing CA cosigner", func(t *testing.T) {
 		// The CA cosigner has a lint of its own.
-		names := failedLints(t, l.Lint(standaloneCert(t, tbs, mirror)))
+		names := failedLints(t, lint(standaloneCert(t, tbs, mirror)))
 		if want := []string{"e_mtc_proof_verifies", "w_mtc_ca_cosignature_missing"}; !slices.Equal(names, want) {
 			t.Errorf("failed lints = %v, want %v", names, want)
 		}
 	})
 	t.Run("no mirror", func(t *testing.T) {
-		names := failedLints(t, l.Lint(standaloneCert(t, tbs, ca)))
+		names := failedLints(t, lint(standaloneCert(t, tbs, ca)))
 		if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
 			t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
 		}
-		noMirrors, err := Standalone([]Cosigner{ca.Cosigner}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := noMirrors.Lint(standaloneCert(t, tbs, ca)); err != nil {
+		if err := l.Standalone(standaloneCert(t, tbs, ca), []Cosigner{ca.Cosigner}, nil); err != nil {
 			t.Error(err)
 		}
 	})
@@ -363,14 +362,14 @@ func TestStandalone(t *testing.T) {
 					cosigners[i].signer = other.signer
 				}
 			}
-			names := failedLints(t, l.Lint(standaloneCert(t, tbs, cosigners...)))
+			names := failedLints(t, lint(standaloneCert(t, tbs, cosigners...)))
 			if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
 				t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
 			}
 		})
 	}
 	t.Run("TBSCertificate", func(t *testing.T) {
-		if err := l.Lint(tbs); err == nil {
+		if err := lint(tbs); err == nil {
 			t.Error("linted a TBSCertificate as a Certificate")
 		}
 	})
@@ -382,19 +381,15 @@ func TestLandmark(t *testing.T) {
 	hash, proof := testProof(t, tbs, index, start, end)
 	cert := testCertificate(t, tbs, &mtc.Proof{Start: start, End: end, InclusionProof: proof})
 
-	l, err := Landmark([2]Subtree{{Start: start, End: end, Hash: hash}, {Start: 16, End: 18}})
+	l, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Lint(cert); err != nil {
+	if err := l.Landmark(cert, [2]Subtree{{Start: start, End: end, Hash: hash}, {Start: 16, End: 18}}); err != nil {
 		t.Error(err)
 	}
 
-	l, err = Landmark([2]Subtree{{Start: start, End: end}, {Start: 16, End: 18}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := failedLints(t, l.Lint(cert))
+	names := failedLints(t, l.Landmark(cert, [2]Subtree{{Start: start, End: end}, {Start: 16, End: 18}}))
 	if !slices.Equal(names, []string{"e_mtc_proof_verifies"}) {
 		t.Errorf("failed lints = %v, want [e_mtc_proof_verifies]", names)
 	}
@@ -403,7 +398,7 @@ func TestLandmark(t *testing.T) {
 func TestIgnoredLintsExist(t *testing.T) {
 	ignored["e_no_such_lint"] = true
 	defer delete(ignored, "e_no_such_lint")
-	if _, err := PreIssuance(); err == nil {
+	if _, err := New(); err == nil {
 		t.Error("unknown ignored lint was accepted")
 	}
 }

@@ -204,7 +204,7 @@ func TestFinalizeKeys(t *testing.T) {
 			}
 			_, body := rt.get(200, resp.JSON.(map[string]any)["certificate"].(string))
 			der := decodeChain(t, body, "CERTIFICATE")[0]
-			if err := rt.lint.Lint(der); err != nil {
+			if err := rt.lint(der); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 			cert, err := x509.ParseCertificate(der)
@@ -252,7 +252,7 @@ func TestFinalizeIP(t *testing.T) {
 		}
 		_, body := rt.get(200, resp.JSON.(map[string]any)["certificate"].(string))
 		der := decodeChain(t, body, "CERTIFICATE")[0]
-		if err := rt.lint.Lint(der); err != nil {
+		if err := rt.lint(der); err != nil {
 			t.Error(err)
 		}
 		cert, err := x509.ParseCertificate(der)
@@ -661,11 +661,7 @@ func TestFinalizeFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		linter, err := lint.Standalone(lintCosigners(t, logs))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := linter.Lint(der); err != nil {
+		if err := lintStandalone(t, logs, der); err != nil {
 			t.Error(err)
 		}
 
@@ -691,9 +687,9 @@ func TestFinalizeFiles(t *testing.T) {
 	})
 }
 
-// lintCosigners returns the cosigners of the certificates of an issuer: the
-// issuance log verifiers, and the mirrors.
-func lintCosigners(t testing.TB, logs lockstep.Config) (cas, mirrors []lint.Cosigner) {
+// lintStandalone lints a standalone certificate of an issuer. The cosigners
+// are the issuance log verifiers and the cosigner mirrors.
+func lintStandalone(t testing.TB, logs lockstep.Config, der []byte) error {
 	t.Helper()
 	cosigner := func(v *torchwood.CosignatureVerifier) lint.Cosigner {
 		id, err := mtc.ParseTrustAnchorID(strings.TrimPrefix(v.Name(), "oid/1.3.6.1.4.1."))
@@ -702,13 +698,18 @@ func lintCosigners(t testing.TB, logs lockstep.Config) (cas, mirrors []lint.Cosi
 		}
 		return lint.Cosigner{ID: id, Key: v.PublicKey().(*mldsa.PublicKey)}
 	}
+	var cas, mirrors []lint.Cosigner
 	for _, v := range logs.IssuanceVerifiers {
 		cas = append(cas, cosigner(v))
 	}
 	for _, m := range logs.CosignerMirrors {
 		mirrors = append(mirrors, cosigner(m.Client().Verifier()))
 	}
-	return cas, mirrors
+	linter, err := lint.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return linter.Standalone(der, cas, mirrors)
 }
 
 // cosignerIDs returns the cosigner IDs of the cosignatures in a subtrees
@@ -745,10 +746,6 @@ func TestFinalizeMirrors(t *testing.T) {
 		iss := startTestIssuer(t, config)
 		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
 		c := acmetest.NewClient(t, srv.Client(), directoryURL)
-		linter, err := lint.Standalone(lintCosigners(t, config.Logs))
-		if err != nil {
-			t.Fatal(err)
-		}
 		fetch := func(key string) []byte {
 			t.Helper()
 			b, err := config.Logs.Backend.Fetch(t.Context(), key)
@@ -800,7 +797,7 @@ func TestFinalizeMirrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := linter.Lint(der); err != nil {
+			if err := lintStandalone(t, config.Logs, der); err != nil {
 				t.Error(err)
 			}
 

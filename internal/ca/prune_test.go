@@ -90,7 +90,7 @@ func TestPrune(t *testing.T) {
 
 		// The certificate that didn't expire is still served.
 		_, body := rt.get(200, recent)
-		if err := rt.lint.Lint(decodeChain(t, body, "CERTIFICATE")[0]); err != nil {
+		if err := rt.lint(decodeChain(t, body, "CERTIFICATE")[0]); err != nil {
 			t.Error(err)
 		}
 
