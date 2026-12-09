@@ -1,7 +1,6 @@
 package acmetest
 
 import (
-	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -35,7 +34,8 @@ import (
 // Statements:
 //
 //	sleep <duration>          advance time
-//	key <name> <ML-DSA-65>    create a key with the given parameter set
+//	key <name> <alg>          create a key for a JWS algorithm: ML-DSA-44,
+//	                          ML-DSA-65, ML-DSA-87, ES256, ES384, or RS256
 //	bind <key> <url>          record that key is the account key at url
 //	csr <name> <key> <san>... capture as name a base64url-encoded CSR for
 //	                          the DNS names and IP addresses, signed by key
@@ -258,7 +258,7 @@ func parseScript(file, text string) (*script, error) {
 			case "key":
 				name, params := splitOneField(args)
 				if name == "" || params == "" || strings.ContainsAny(params, " \t") {
-					return nil, errorf("usage: key <name> <ML-DSA-44|ML-DSA-65|ML-DSA-87>")
+					return nil, errorf("usage: key <name> <ML-DSA-44|ML-DSA-65|ML-DSA-87|ES256|ES384|RS256>")
 				}
 				if reserved[name] {
 					return nil, errorf("%q is a reserved name", name)
@@ -504,16 +504,10 @@ func (p *paragraph) run(sc *scope) error {
 		time.Sleep(p.sleep)
 		return nil
 	case p.key[0] != "":
-		params, ok := map[string]mldsa.Parameters{
-			"ML-DSA-44": mldsa.MLDSA44(), "ML-DSA-65": mldsa.MLDSA65(), "ML-DSA-87": mldsa.MLDSA87(),
-		}[p.key[1]]
-		if !ok {
-			return fmt.Errorf("unknown parameter set %q", p.key[1])
-		}
 		if _, ok := sc.captures[p.key[0]]; ok {
 			return fmt.Errorf("%q is a captured variable, not a key", p.key[0])
 		}
-		sc.c.NewKey(p.key[0], params)
+		sc.c.NewKey(p.key[0], p.key[1])
 		return nil
 	case p.bind[0] != "":
 		k, err := sc.key(p.bind[0])

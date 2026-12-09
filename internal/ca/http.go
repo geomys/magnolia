@@ -2,7 +2,7 @@ package ca
 
 import (
 	"context"
-	"crypto/mldsa"
+	"crypto"
 	"encoding/json/v2"
 	"io"
 	"maps"
@@ -75,7 +75,7 @@ func acmeMiddleware(ca *CA, next acmeHandler, useKID bool) http.Handler {
 			writeError(w, err)
 			return
 		}
-		var pub *mldsa.PublicKey
+		var pub crypto.PublicKey
 		if useKID {
 			kid, err := u.KID()
 			if err != nil {

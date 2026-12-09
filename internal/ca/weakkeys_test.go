@@ -160,6 +160,8 @@ func TestKnownWeakKeys(t *testing.T) {
 		client := acmetest.NewClient(t, srv.Client(), directoryURL)
 		weak := &acmetest.Key{Name: "weak", Priv: weakKey}
 		client.Keys()["weak"] = weak
+		debian := &acmetest.Key{Name: "debian", Priv: debianKey}
+		client.Keys()["debian"] = debian
 		expect := func(what string, resp *acmetest.Response, typ string) {
 			t.Helper()
 			if resp.StatusCode != 400 || resp.Problem == nil ||
@@ -179,6 +181,8 @@ func TestKnownWeakKeys(t *testing.T) {
 
 		resp := client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: weak, Payload: []byte(`{}`)})
 		expect("new account", resp, "badPublicKey")
+		resp = client.Do(&acmetest.Request{Method: "POST", URL: client.URL("newAccount"), Key: debian, Payload: []byte(`{}`)})
+		expect("new account with the Debian key", resp, "badPublicKey")
 
 		account := client.Key("account")
 		keyChange := func(newKey *acmetest.Key) *acmetest.Response {
@@ -187,6 +191,7 @@ func TestKnownWeakKeys(t *testing.T) {
 			return client.Do(&acmetest.Request{Method: "POST", URL: client.URL("keyChange"), Key: account, Payload: inner})
 		}
 		expect("key change", keyChange(weak), "badPublicKey")
+		expect("key change to the Debian key", keyChange(debian), "badPublicKey")
 		if resp := keyChange(client.Key("new")); resp.StatusCode != 200 {
 			t.Errorf("key change after a weak key: %d %s", resp.StatusCode, resp.Body)
 		}

@@ -1,0 +1,139 @@
+# Account keys can be ECDSA P-256 keys, which sign with ES256.
+key ec ES256
+
+POST $dir.newAccount as ec
+payload {}
+$code == 201
+capture ecAcct = $header.Location
+
+POST-as-GET $ecAcct as ec
+$body.status == valid
+
+POST $dir.newAccount as ec
+payload {"onlyReturnExisting": true}
+$header.Location == $ecAcct
+
+# Account keys can be ECDSA P-384 keys, which sign with ES384.
+key p384 ES384
+
+POST $dir.newAccount as p384
+payload {}
+$code == 201
+$header.Location != $ecAcct
+capture p384Acct = $header.Location
+
+POST-as-GET $p384Acct as p384
+$body.status == valid
+
+POST $dir.newAccount as p384
+payload {"onlyReturnExisting": true}
+$header.Location == $p384Acct
+
+# Account keys can be RSA keys, which sign with RS256.
+key rsa RS256
+
+POST $dir.newAccount as rsa
+payload {}
+$code == 201
+$header.Location != $ecAcct
+capture rsaAcct = $header.Location
+
+POST-as-GET $rsaAcct as rsa
+$body.status == valid
+
+POST $dir.newAccount as rsa
+payload {"onlyReturnExisting": true}
+$header.Location == $rsaAcct
+
+# A key signs with only one algorithm.
+POST-as-GET $ecAcct as ec
+sign header alg "RS256"
+error == malformed
+
+POST-as-GET $ecAcct as ec
+sign header alg "ML-DSA-44"
+error == malformed
+
+POST-as-GET $rsaAcct as rsa
+sign header alg "ES256"
+error == malformed
+
+POST-as-GET $ecAcct as ec
+sign header alg "ES384"
+error == malformed
+
+POST-as-GET $p384Acct as p384
+sign header alg "ES256"
+error == malformed
+
+POST-as-GET $p384Acct as p384
+sign header alg "ES512"
+error == badSignatureAlgorithm
+
+POST-as-GET $rsaAcct as rsa
+sign header alg "PS256"
+error == badSignatureAlgorithm
+
+POST $dir.newAccount as ec2
+sign header alg "RS256"
+payload {}
+error == badPublicKey
+
+POST $dir.newAccount as rsa2
+sign header alg "ES256"
+payload {}
+error == badPublicKey
+
+# The signature must be by the account key.
+POST-as-GET $ecAcct as ec
+sign key rsa
+error == unauthorized
+
+POST-as-GET $rsaAcct as rsa
+sign key ec
+error == unauthorized
+
+POST-as-GET $p384Acct as p384
+sign key ec
+error == unauthorized
+
+key ec3 ES256
+
+POST-as-GET $ecAcct as ec
+sign key ec3
+error == unauthorized
+
+# An account can't request a certificate for its own key.
+POST $dir.newOrder as ec
+payload {"identifiers": [{"type": "dns", "value": "example.org"}]}
+$code == 201
+capture order = $header.Location
+capture finalize = $body.finalize
+capture authz = $body.authorizations[0]
+
+POST-as-GET $authz as ec
+capture chall = $body.challenges[0].url
+
+POST $chall as ec
+payload {}
+$body.status == valid
+
+csr accountCSR ec example.org
+
+POST $finalize as ec
+payload {"csr": "$accountCSR"}
+error == badCSR
+
+csr goodCSR ec3 example.org
+
+POST $finalize as ec
+payload {"csr": "$goodCSR"}
+$code == 200
+
+# Deactivation applies to these accounts too.
+POST $rsaAcct as rsa
+payload {"status": "deactivated"}
+$body.status == deactivated
+
+POST-as-GET $rsaAcct as rsa
+error == unauthorized

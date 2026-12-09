@@ -2,7 +2,12 @@ package ca
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -20,7 +25,7 @@ type accountStore struct {
 
 type account struct {
 	kid         string
-	key         *mldsa.PublicKey
+	key         crypto.PublicKey
 	deactivated bool
 }
 
@@ -88,13 +93,9 @@ func (s *accountStore) Close() error {
 // scanAccount decodes an account row selected with kid, alg, key, and
 // deactivated columns.
 func scanAccount(stmt *sqlite.Stmt) (*account, error) {
-	params, err := parametersByName(stmt.GetText("alg"))
-	if err != nil {
-		return nil, err
-	}
 	encoding := make([]byte, stmt.GetLen("key"))
 	stmt.GetBytes("key", encoding)
-	key, err := mldsa.NewPublicKey(params, encoding)
+	key, err := decodeKey(stmt.GetText("alg"), encoding)
 	if err != nil {
 		return nil, fmt.Errorf("invalid stored key for account %q: %w", stmt.GetText("kid"), err)
 	}
@@ -105,16 +106,41 @@ func scanAccount(stmt *sqlite.Stmt) (*account, error) {
 	}, nil
 }
 
-func parametersByName(alg string) (mldsa.Parameters, error) {
+// encodeKey returns the alg and key columns for pub: its JWS algorithm, and
+// the FIPS 204 encoding of an ML-DSA key, the uncompressed point of an ECDSA
+// key, or the PKCS #1 encoding of an RSA key.
+func encodeKey(pub crypto.PublicKey) (alg string, encoding []byte, err error) {
+	switch pub := pub.(type) {
+	case *mldsa.PublicKey:
+		encoding = pub.Bytes()
+	case *ecdsa.PublicKey:
+		encoding, err = pub.Bytes()
+	case *rsa.PublicKey:
+		encoding = x509.MarshalPKCS1PublicKey(pub)
+	}
+	if alg = jws.Alg(pub); alg == "" {
+		return "", nil, fmt.Errorf("unsupported public key type %T", pub)
+	}
+	return alg, encoding, err
+}
+
+// decodeKey is the inverse of [encodeKey].
+func decodeKey(alg string, encoding []byte) (crypto.PublicKey, error) {
 	switch alg {
 	case "ML-DSA-44":
-		return mldsa.MLDSA44(), nil
+		return mldsa.NewPublicKey(mldsa.MLDSA44(), encoding)
 	case "ML-DSA-65":
-		return mldsa.MLDSA65(), nil
+		return mldsa.NewPublicKey(mldsa.MLDSA65(), encoding)
 	case "ML-DSA-87":
-		return mldsa.MLDSA87(), nil
+		return mldsa.NewPublicKey(mldsa.MLDSA87(), encoding)
+	case "ES256":
+		return ecdsa.ParseUncompressedPublicKey(elliptic.P256(), encoding)
+	case "ES384":
+		return ecdsa.ParseUncompressedPublicKey(elliptic.P384(), encoding)
+	case "RS256":
+		return x509.ParsePKCS1PublicKey(encoding)
 	default:
-		return mldsa.Parameters{}, fmt.Errorf("unknown stored algorithm %q", alg)
+		return nil, fmt.Errorf("unknown stored algorithm %q", alg)
 	}
 }
 
@@ -179,7 +205,7 @@ func getAccount(conn *sqlite.Conn, kid string) (*account, acmeerrors.Error) {
 
 // lookup returns the account whose key is pub, even if deactivated, or an
 // accountDoesNotExist error.
-func (s *accountStore) lookup(ctx context.Context, pub *mldsa.PublicKey) (*account, acmeerrors.Error) {
+func (s *accountStore) lookup(ctx context.Context, pub crypto.PublicKey) (*account, acmeerrors.Error) {
 	conn, err := take(ctx, s.pool)
 	if err != nil {
 		return nil, err
@@ -188,7 +214,7 @@ func (s *accountStore) lookup(ctx context.Context, pub *mldsa.PublicKey) (*accou
 	return lookupAccount(conn, pub)
 }
 
-func lookupAccount(conn *sqlite.Conn, pub *mldsa.PublicKey) (*account, acmeerrors.Error) {
+func lookupAccount(conn *sqlite.Conn, pub crypto.PublicKey) (*account, acmeerrors.Error) {
 	return selectOne(conn, selectAccount+`thumbprint = ?`, jws.JWKThumbprint(pub))
 }
 
@@ -212,7 +238,7 @@ func selectOne(conn *sqlite.Conn, query string, arg any) (*account, acmeerrors.E
 
 // create returns the account for pub, creating it at kid if none exists.
 // created reports whether the account was created by this call.
-func (s *accountStore) create(ctx context.Context, pub *mldsa.PublicKey, kid string) (acct *account, created bool, err acmeerrors.Error) {
+func (s *accountStore) create(ctx context.Context, pub crypto.PublicKey, kid string) (acct *account, created bool, err acmeerrors.Error) {
 	conn, err := take(ctx, s.pool)
 	if err != nil {
 		return nil, false, err
@@ -226,8 +252,12 @@ func (s *accountStore) create(ctx context.Context, pub *mldsa.PublicKey, kid str
 		} else if err.Type() != accountDoesNotExist {
 			return err
 		}
+		alg, encoding, e := encodeKey(pub)
+		if e != nil {
+			return acmeerrors.Internal("failed to create account: %w", e)
+		}
 		if err := sqlitex.Execute(conn, `INSERT INTO accounts (kid, thumbprint, alg, key) VALUES (?, ?, ?, ?)`,
-			&sqlitex.ExecOptions{Args: []any{kid, jws.JWKThumbprint(pub), pub.Parameters().String(), pub.Bytes()}}); err != nil {
+			&sqlitex.ExecOptions{Args: []any{kid, jws.JWKThumbprint(pub), alg, encoding}}); err != nil {
 			return acmeerrors.Internal("failed to create account: %w", err)
 		}
 		acct, created = &account{kid: kid, key: pub}, true
@@ -259,7 +289,7 @@ func (s *accountStore) deactivate(ctx context.Context, kid string) acmeerrors.Er
 // rekey replaces the key of the account at kid with newKey. The key being
 // replaced must be oldKey. If newKey already belongs to an account, the
 // badPublicKey error carries that account's URL in a Location header.
-func (s *accountStore) rekey(ctx context.Context, kid string, oldKey, newKey *mldsa.PublicKey) acmeerrors.Error {
+func (s *accountStore) rekey(ctx context.Context, kid string, oldKey, newKey crypto.PublicKey) acmeerrors.Error {
 	conn, err := take(ctx, s.pool)
 	if err != nil {
 		return err
@@ -270,10 +300,10 @@ func (s *accountStore) rekey(ctx context.Context, kid string, oldKey, newKey *ml
 		if err != nil {
 			return err
 		}
-		if !oldKey.Equal(acct.key) {
+		if !keysEqual(oldKey, acct.key) {
 			return acmeerrors.New("unauthorized", 403, "old key does not match current key")
 		}
-		if newKey.Equal(oldKey) {
+		if keysEqual(newKey, oldKey) {
 			return acmeerrors.New("malformed", 400, "new key is the same as the current key")
 		}
 		existing, err := lookupAccount(conn, newKey)
@@ -283,10 +313,18 @@ func (s *accountStore) rekey(ctx context.Context, kid string, oldKey, newKey *ml
 		} else if err.Type() != accountDoesNotExist {
 			return err
 		}
+		alg, encoding, e := encodeKey(newKey)
+		if e != nil {
+			return acmeerrors.Internal("failed to change account key: %w", e)
+		}
 		if err := sqlitex.Execute(conn, `UPDATE accounts SET thumbprint = ?, alg = ?, key = ? WHERE kid = ?`,
-			&sqlitex.ExecOptions{Args: []any{jws.JWKThumbprint(newKey), newKey.Parameters().String(), newKey.Bytes(), kid}}); err != nil {
+			&sqlitex.ExecOptions{Args: []any{jws.JWKThumbprint(newKey), alg, encoding, kid}}); err != nil {
 			return acmeerrors.Internal("failed to change account key: %w", err)
 		}
 		return nil
 	})
+}
+
+func keysEqual(a, b crypto.PublicKey) bool {
+	return a.(interface{ Equal(crypto.PublicKey) bool }).Equal(b)
 }

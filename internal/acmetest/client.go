@@ -1,20 +1,27 @@
 // Package acmetest is a test harness for ACME servers.
 //
-// It provides an ML-DSA ACME client that signs requests, tracks nonces and
+// It provides an ACME client that signs requests, tracks nonces and
 // account bindings, and checks protocol invariants on every response, along
 // with a declarative script language built on it (see [RunScripts]).
 package acmetest
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -27,18 +34,50 @@ import (
 // Key is an account key, optionally bound to an account URL.
 type Key struct {
 	Name string
-	Priv *mldsa.PrivateKey
+	// Priv is an *mldsa.PrivateKey, an *ecdsa.PrivateKey on P-256 or P-384,
+	// or an *rsa.PrivateKey.
+	Priv crypto.Signer
 	// KID is the account URL the key is bound to, or empty.
 	KID string
 }
 
 // Alg returns the JWS "alg" value for the key.
-func (k *Key) Alg() string { return k.Priv.PublicKey().Parameters().String() }
+func (k *Key) Alg() string {
+	switch priv := k.Priv.(type) {
+	case *mldsa.PrivateKey:
+		return priv.PublicKey().Parameters().String()
+	case *ecdsa.PrivateKey:
+		switch priv.Curve {
+		case elliptic.P256():
+			return "ES256"
+		case elliptic.P384():
+			return "ES384"
+		default:
+			panic("unsupported curve " + priv.Params().Name)
+		}
+	case *rsa.PrivateKey:
+		return "RS256"
+	default:
+		panic(fmt.Sprintf("unsupported key type %T", k.Priv))
+	}
+}
 
 // JWK returns the public JWK of the key, as JSON.
 func (k *Key) JWK() string {
-	return `{"kty":"AKP","alg":"` + k.Alg() + `","pub":"` +
-		base64.RawURLEncoding.EncodeToString(k.Priv.PublicKey().Bytes()) + `"}`
+	b64 := base64.RawURLEncoding.EncodeToString
+	switch priv := k.Priv.(type) {
+	case *mldsa.PrivateKey:
+		return `{"kty":"AKP","alg":"` + k.Alg() + `","pub":"` + b64(priv.PublicKey().Bytes()) + `"}`
+	case *ecdsa.PrivateKey:
+		size := priv.Params().BitSize / 8
+		x, y := priv.X.FillBytes(make([]byte, size)), priv.Y.FillBytes(make([]byte, size))
+		return `{"kty":"EC","crv":"` + priv.Params().Name + `","x":"` + b64(x) + `","y":"` + b64(y) + `"}`
+	case *rsa.PrivateKey:
+		e := big.NewInt(int64(priv.E)).Bytes()
+		return `{"kty":"RSA","n":"` + b64(priv.N.Bytes()) + `","e":"` + b64(e) + `"}`
+	default:
+		panic(fmt.Sprintf("unsupported key type %T", k.Priv))
+	}
 }
 
 // NonceMode selects how the "nonce" header parameter is chosen.
@@ -154,17 +193,36 @@ func (c *Client) Key(name string) *Key {
 	if k, ok := c.keys[name]; ok {
 		return k
 	}
-	return c.NewKey(name, mldsa.MLDSA44())
+	return c.NewKey(name, "ML-DSA-44")
 }
 
-// NewKey generates and registers a key with the given parameters.
+// NewKey generates and registers a key for the JWS algorithm alg, which is
+// ML-DSA-44, ML-DSA-65, ML-DSA-87, ES256, ES384, or RS256 (with a 2048-bit
+// modulus).
 // It fails the test if the name is already in use.
-func (c *Client) NewKey(name string, params mldsa.Parameters) *Key {
+func (c *Client) NewKey(name, alg string) *Key {
 	c.t.Helper()
 	if _, ok := c.keys[name]; ok {
 		c.fatalf("key %q already exists", name)
 	}
-	priv, err := mldsa.GenerateKey(params)
+	var priv crypto.Signer
+	var err error
+	switch alg {
+	case "ML-DSA-44":
+		priv, err = mldsa.GenerateKey(mldsa.MLDSA44())
+	case "ML-DSA-65":
+		priv, err = mldsa.GenerateKey(mldsa.MLDSA65())
+	case "ML-DSA-87":
+		priv, err = mldsa.GenerateKey(mldsa.MLDSA87())
+	case "ES256":
+		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "ES384":
+		priv, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case "RS256":
+		priv, err = rsa.GenerateKey(rand.Reader, 2048)
+	default:
+		c.fatalf("unknown algorithm %q", alg)
+	}
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -248,7 +306,38 @@ func (c *Client) Sign(key *Key, protected string, payload []byte) []byte {
 	c.t.Helper()
 	p := base64.RawURLEncoding.EncodeToString([]byte(protected))
 	pl := base64.RawURLEncoding.EncodeToString(payload)
-	sig, err := key.Priv.Sign(rand.Reader, []byte(p+"."+pl), nil)
+	input := []byte(p + "." + pl)
+	var sig []byte
+	var err error
+	switch priv := key.Priv.(type) {
+	case *mldsa.PrivateKey:
+		sig, err = priv.Sign(rand.Reader, input, nil)
+	case *ecdsa.PrivateKey:
+		// RFC 7518, Section 3.4: R and S as fixed-size big-endian integers.
+		var digest []byte
+		switch priv.Curve {
+		case elliptic.P256():
+			h := sha256.Sum256(input)
+			digest = h[:]
+		case elliptic.P384():
+			h := sha512.Sum384(input)
+			digest = h[:]
+		default:
+			c.t.Fatalf("unsupported curve %s", priv.Params().Name)
+		}
+		size := priv.Params().BitSize / 8
+		var r, s *big.Int
+		if r, s, err = ecdsa.Sign(rand.Reader, priv, digest); err == nil {
+			sig = make([]byte, 2*size)
+			r.FillBytes(sig[:size])
+			s.FillBytes(sig[size:])
+		}
+	case *rsa.PrivateKey:
+		h := sha256.Sum256(input)
+		sig, err = rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, h[:])
+	default:
+		c.t.Fatalf("unsupported key type %T", key.Priv)
+	}
 	if err != nil {
 		c.t.Fatal(err)
 	}

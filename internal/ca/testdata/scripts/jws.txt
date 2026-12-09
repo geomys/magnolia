@@ -26,18 +26,23 @@ sign key account2
 payload {}
 error == unauthorized
 
-# Only ML-DSA algorithms are supported.
+# Only the ML-DSA algorithms, ES256, ES384, and RS256 are supported.
 POST-as-GET $account.url
-sign header alg "ES256"
+sign header alg "ES512"
 error == badSignatureAlgorithm
-$body.algorithms == ["ML-DSA-44","ML-DSA-65","ML-DSA-87"]
+$body.algorithms == ["ML-DSA-44","ML-DSA-65","ML-DSA-87","ES256","ES384","RS256"]
 
 POST-as-GET $account.url
 sign header alg "none"
 error == badSignatureAlgorithm
 
+# The algorithm must match the account key.
 POST-as-GET $account.url
 sign header alg "ML-DSA-65"
+error == malformed
+
+POST-as-GET $account.url
+sign header alg "ES256"
 error == malformed
 
 POST $dir.newAccount as account3

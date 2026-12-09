@@ -2,7 +2,6 @@ package ca
 
 import (
 	"crypto"
-	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -175,7 +174,7 @@ func (ca *CA) handleNewAccount(payload []byte, r *http.Request) (*response, acme
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, acmeerrors.New("malformed", 400, "invalid JSON payload")
 	}
-	pub := r.Context().Value(jwkContextKey).(*mldsa.PublicKey)
+	pub := r.Context().Value(jwkContextKey).(crypto.PublicKey)
 	if req.OnlyExisting {
 		acct, err := ca.accounts.lookup(r.Context(), pub)
 		if err != nil {

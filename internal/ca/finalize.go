@@ -3,7 +3,6 @@ package ca
 import (
 	"context"
 	"crypto"
-	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -95,7 +94,7 @@ func (ca *CA) handleFinalize(payload []byte, r *http.Request) (*response, acmeer
 // identifiers. It returns the CSR's public key.
 //
 // If checkSignature is set, the CSR must be validly signed by its key.
-func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey, checkSignature bool) (crypto.PublicKey, acmeerrors.Error) {
+func verifyCSR(ord *order, b64 string, accountKey crypto.PublicKey, checkSignature bool) (crypto.PublicKey, acmeerrors.Error) {
 	der, err := base64.RawURLEncoding.Strict().DecodeString(b64)
 	// The decoder ignores CR and LF, even in strict mode.
 	if err != nil || len(b64) != base64.RawURLEncoding.EncodedLen(len(der)) {
@@ -113,7 +112,7 @@ func verifyCSR(ord *order, b64 string, accountKey *mldsa.PublicKey, checkSignatu
 	if err := mtc.CheckPublicKey(csr.PublicKey); err != nil {
 		return nil, acmeerrors.New("badCSR", 400, "CSR public key is not acceptable: %w", err)
 	}
-	if accountKey.Equal(csr.PublicKey) {
+	if keysEqual(accountKey, csr.PublicKey) {
 		return nil, acmeerrors.New("badCSR", 400, "CSR public key must not be the account key")
 	}
 	if len(csr.EmailAddresses) != 0 || len(csr.URIs) != 0 {

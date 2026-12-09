@@ -203,7 +203,7 @@ func TestReadPathCertificate(t *testing.T) {
 		if got := strings.Join(cert.DNSNames, ","); got != "example.org,www.example.org" {
 			t.Errorf("DNS names are %s", got)
 		}
-		if !rt.acme.Key("cert").Priv.PublicKey().Equal(cert.PublicKey) {
+		if !cert.PublicKey.(*mldsa.PublicKey).Equal(rt.acme.Key("cert").Priv.Public()) {
 			t.Error("public key doesn't match the CSR")
 		}
 

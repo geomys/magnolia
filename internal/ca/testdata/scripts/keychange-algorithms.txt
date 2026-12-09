@@ -1,0 +1,85 @@
+POST $dir.newAccount
+payload {}
+$code == 201
+capture acct = $header.Location
+
+# The inner and outer JWS may use different algorithms.
+key ec ES256
+
+POST $dir.keyChange
+payload {"account": "$acct", "oldKey": $account.jwk}
+sign inner ec
+$body.status == valid
+
+bind ec $acct
+
+POST-as-GET $acct as ec
+$body.status == valid
+
+# The old key's algorithm no longer matches the account's key.
+POST-as-GET $acct
+error == malformed
+
+POST $dir.newAccount as ec
+payload {"onlyReturnExisting": true}
+$header.Location == $acct
+
+POST $dir.newAccount
+payload {"onlyReturnExisting": true}
+error == accountDoesNotExist
+
+key rsa RS256
+
+POST $dir.keyChange as ec
+payload {"account": "$acct", "oldKey": $ec.jwk}
+sign inner rsa
+$body.status == valid
+
+bind rsa $acct
+
+POST-as-GET $acct as rsa
+$body.status == valid
+
+POST-as-GET $acct as ec
+error == malformed
+
+POST $dir.newAccount as rsa
+payload {"onlyReturnExisting": true}
+$header.Location == $acct
+
+# The old key must be the account's key, whatever its algorithm.
+key rsa2 RS256
+
+POST $dir.keyChange as rsa
+payload {"account": "$acct", "oldKey": $ec.jwk}
+sign inner rsa2
+error == unauthorized
+
+# The new key can't belong to another account.
+key other ES384
+
+POST $dir.newAccount as other
+payload {}
+$code == 201
+
+POST $dir.keyChange as rsa
+payload {"account": "$acct", "oldKey": $rsa.jwk}
+sign inner other
+error == badPublicKey
+$code == 409
+$header.Location == $other.url
+
+key mldsa ML-DSA-65
+
+POST $dir.keyChange as rsa
+payload {"account": "$acct", "oldKey": $rsa.jwk}
+sign inner mldsa
+$body.status == valid
+
+bind mldsa $acct
+
+POST-as-GET $acct as mldsa
+$body.status == valid
+
+POST-as-GET $acct as rsa
+error == malformed

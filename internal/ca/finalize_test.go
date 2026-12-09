@@ -681,7 +681,7 @@ func TestFinalizeFiles(t *testing.T) {
 		if got, want := strings.Join(cert.DNSNames, ","), name+",www."+name; got != want {
 			t.Errorf("DNS names are %s, want %s", got, want)
 		}
-		if !certKey.Priv.PublicKey().Equal(cert.PublicKey) {
+		if !cert.PublicKey.(*mldsa.PublicKey).Equal(certKey.Priv.Public()) {
 			t.Errorf("public key doesn't match the CSR")
 		}
 	})
