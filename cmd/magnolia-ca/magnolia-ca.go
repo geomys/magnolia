@@ -195,7 +195,7 @@ func main() {
 	go names.Run(ctx)
 	weakKeys, err := weakkeys.Open(c.WeakKeys, logger)
 	if err != nil {
-		fatalError(logger, "failed to open the table of known weak keys, make it with magnolia-weak-keys", "err", err)
+		fatalError(logger, "failed to open the tables of known weak keys, make one with magnolia-weak-keys", "err", err)
 	}
 	magnoliaMetrics.MustRegister(weakKeys.Metrics()...)
 	go weakKeys.Run(ctx)

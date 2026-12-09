@@ -151,7 +151,7 @@ func TestReadList(t *testing.T) {
 	if err := weakkeys.WriteFile(path, append(hashes, small...)); err != nil {
 		t.Fatal(err)
 	}
-	table, err := weakkeys.Open(path, nil)
+	table, err := weakkeys.Open([]string{path}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestReadBadkeys(t *testing.T) {
 	if want := 32 + 16*(2+len(list)-1+len(small)); info.Size() != int64(want) {
 		t.Errorf("the table is %d bytes, want %d", info.Size(), want)
 	}
-	loaded, err := weakkeys.Open(table, nil)
+	loaded, err := weakkeys.Open([]string{table}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

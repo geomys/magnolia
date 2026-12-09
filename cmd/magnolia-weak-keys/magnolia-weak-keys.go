@@ -1,5 +1,5 @@
-// Command magnolia-weak-keys makes the table of known weak keys of magnolia-ca,
-// the WeakKeys file of its configuration.
+// Command magnolia-weak-keys makes a table of known weak keys for magnolia-ca,
+// to list in the WeakKeys of its configuration.
 //
 //	magnolia-weak-keys -o weak-keys [-badkeys blocklist.dat] list...
 //

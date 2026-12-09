@@ -97,7 +97,7 @@ func newWeakKeys(t testing.TB, keys ...crypto.PublicKey) *weakkeys.Table {
 	if err := weakkeys.WriteFile(path, hashes); err != nil {
 		t.Fatal(err)
 	}
-	table, err := weakkeys.Open(path, nil)
+	table, err := weakkeys.Open([]string{path}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

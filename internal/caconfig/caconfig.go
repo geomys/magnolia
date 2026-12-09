@@ -69,10 +69,11 @@ type Config struct {
 	// registries are cached. It will be created if it doesn't already exist.
 	NameLists string
 
-	// WeakKeys is the path to the table of known weak keys, made by
-	// magnolia-weak-keys. Certificates are not issued for the keys in it.
-	// When the file is replaced, it is loaded again within a minute.
-	WeakKeys string
+	// WeakKeys are the paths to the tables of known weak keys, such as the
+	// one made by magnolia-weak-keys. There must be at least one.
+	// Certificates are not issued for the keys in any of them. When a file
+	// is replaced, it is loaded again within a minute.
+	WeakKeys []string
 
 	// ShadowExperiment relaxes the CA for the experiments that shadow the
 	// certificates of other CAs, such as cmd/magnolia-shadow and

@@ -164,7 +164,7 @@ func TestKnownWeakKeys(t *testing.T) {
 			t.Helper()
 			if resp.StatusCode != 400 || resp.Problem == nil ||
 				resp.Problem.Type != "urn:ietf:params:acme:error:"+typ ||
-				!strings.Contains(resp.Problem.Detail, "public key is in the table of known weak keys") {
+				!strings.Contains(resp.Problem.Detail, "public key is in a table of weak or compromised keys") {
 				t.Errorf("%s: got %d %s, want a 400 %s", what, resp.StatusCode, resp.Body, typ)
 			}
 		}

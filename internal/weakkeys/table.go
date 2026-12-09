@@ -25,7 +25,7 @@ import (
 )
 
 // ErrKnown is the reason a key in a [Table] is rejected.
-var ErrKnown = errors.New("public key is in the table of known weak keys")
+var ErrKnown = errors.New("public key is in a table of weak or compromised keys")
 
 // Hash returns the hash that identifies pk in tables of weak keys: the SHA-256
 // of the modulus of an RSA key or of the x-coordinate of an ECDSA key, as
@@ -87,21 +87,26 @@ const (
 const reloadInterval = time.Minute
 
 // A Table is a set of known weak keys, such as the Debian weak keys that the
-// Baseline Requirements, Section 6.1.1.3, require a CA to reject. It is loaded
-// in memory from a file made by [WriteFile], and reloaded by [Table.Run]
-// when the file is replaced.
+// Baseline Requirements, Section 6.1.1.3, require a CA to reject, or the keys
+// that were reported as compromised. It is loaded in memory from one or more
+// files made by [WriteFile], and [Table.Run] reloads each file when it is
+// replaced.
 //
 // A Table must be made with [Open]. It is safe for concurrent use, except that
 // only one call to [Table.Run] may be active at a time.
 type Table struct {
-	path   string
+	files  []*file
 	logger *slog.Logger
 
-	current atomic.Pointer[contents]
+	records      *prometheus.GaugeVec
+	loadTime     *prometheus.GaugeVec
+	reloadErrors *prometheus.CounterVec
+}
 
-	records      prometheus.Gauge
-	loadTime     prometheus.Gauge
-	reloadErrors prometheus.Counter
+// A file is one of the files of a [Table].
+type file struct {
+	path    string
+	current atomic.Pointer[contents]
 }
 
 type contents struct {
@@ -109,29 +114,37 @@ type contents struct {
 	records []byte
 }
 
-// Open loads the table file at path. If logger is nil, nothing is logged.
-func Open(path string, logger *slog.Logger) (*Table, error) {
+// Open loads the table files at paths, which can't be empty. If logger is nil,
+// nothing is logged.
+func Open(paths []string, logger *slog.Logger) (*Table, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("no tables of known weak keys")
+	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	t := &Table{
-		path:   path,
 		logger: logger,
-		records: prometheus.NewGauge(prometheus.GaugeOpts{
+		records: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "weak_keys_table_records",
-			Help: "Number of records in the table of known weak keys.",
-		}),
-		loadTime: prometheus.NewGauge(prometheus.GaugeOpts{
+			Help: "Number of records in each table of known weak keys.",
+		}, []string{"path"}),
+		loadTime: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "weak_keys_table_load_timestamp_seconds",
-			Help: "Unix time the table of known weak keys was last loaded.",
-		}),
-		reloadErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Help: "Unix time each table of known weak keys was last loaded.",
+		}, []string{"path"}),
+		reloadErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "weak_keys_table_reload_errors_total",
-			Help: "Number of failed attempts to load a new table of known weak keys.",
-		}),
+			Help: "Number of failed attempts to reload each table of known weak keys.",
+		}, []string{"path"}),
 	}
-	if _, err := t.load(); err != nil {
-		return nil, fmt.Errorf("failed to load the table of known weak keys: %w", err)
+	for _, path := range paths {
+		f := &file{path: path}
+		if _, err := t.load(f); err != nil {
+			return nil, fmt.Errorf("failed to load the table of known weak keys at %s: %w", path, err)
+		}
+		t.reloadErrors.WithLabelValues(path) // export the counter at zero
+		t.files = append(t.files, f)
 	}
 	return t, nil
 }
@@ -141,11 +154,11 @@ func (t *Table) Metrics() []prometheus.Collector {
 	return []prometheus.Collector{t.records, t.loadTime, t.reloadErrors}
 }
 
-// Run loads the table again when its file is replaced, checking once a minute,
-// until ctx is canceled. A file that can't be loaded is logged, and the table
-// doesn't change.
+// Run loads each file of the table again when it is replaced, checking once a
+// minute, until ctx is canceled. If a file can't be loaded, the error is
+// logged, and the keys last loaded from its path stay in the table.
 //
-// The file must be replaced atomically, like [WriteFile] does, and with a
+// A file must be replaced atomically, like [WriteFile] does, and with a
 // different cookie.
 func (t *Table) Run(ctx context.Context) error {
 	for {
@@ -154,20 +167,22 @@ func (t *Table) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(reloadInterval):
 		}
-		loaded, err := t.load()
-		if err != nil {
-			t.reloadErrors.Inc()
-			t.logger.Error("failed to load the new table of known weak keys", "path", t.path, "err", err)
-		} else if loaded {
-			t.logger.Info("loaded a new table of known weak keys", "path", t.path,
-				"records", len(t.current.Load().records)/recordSize)
+		for _, f := range t.files {
+			loaded, err := t.load(f)
+			if err != nil {
+				t.reloadErrors.WithLabelValues(f.path).Inc()
+				t.logger.Error("failed to load the new table of known weak keys", "path", f.path, "err", err)
+			} else if loaded {
+				t.logger.Info("loaded a new table of known weak keys", "path", f.path,
+					"records", len(f.current.Load().records)/recordSize)
+			}
 		}
 	}
 }
 
 // load loads the file, unless its cookie matches the current contents.
-func (t *Table) load() (loaded bool, err error) {
-	f, err := os.Open(t.path)
+func (t *Table) load(file *file) (loaded bool, err error) {
+	f, err := os.Open(file.path)
 	if err != nil {
 		return false, err
 	}
@@ -180,7 +195,7 @@ func (t *Table) load() (loaded bool, err error) {
 		return false, errors.New("not a table of weak keys")
 	}
 	c := &contents{cookie: [cookieSize]byte(header[len(magic):])}
-	if current := t.current.Load(); current != nil && current.cookie == c.cookie {
+	if current := file.current.Load(); current != nil && current.cookie == c.cookie {
 		return false, nil
 	}
 	count := binary.BigEndian.Uint64(header[len(magic)+cookieSize:])
@@ -205,21 +220,26 @@ func (t *Table) load() (loaded bool, err error) {
 			return false, fmt.Errorf("record %d is out of order", i/recordSize)
 		}
 	}
-	t.current.Store(c)
-	t.records.Set(float64(count))
-	t.loadTime.Set(float64(time.Now().Unix()))
+	file.current.Store(c)
+	t.records.WithLabelValues(file.path).Set(float64(count))
+	t.loadTime.WithLabelValues(file.path).Set(float64(time.Now().Unix()))
 	return true, nil
 }
 
 // Contains reports whether the key with the given [Hash] is in the table.
 func (t *Table) Contains(hash [sha256.Size]byte) bool {
-	records := t.current.Load().records
-	record := func(i int) []byte { return records[i*recordSize:][:prefixSize] }
-	n := len(records) / recordSize
-	i := sort.Search(n, func(i int) bool {
-		return bytes.Compare(record(i), hash[:prefixSize]) >= 0
-	})
-	return i < n && bytes.Equal(record(i), hash[:prefixSize])
+	for _, f := range t.files {
+		records := f.current.Load().records
+		record := func(i int) []byte { return records[i*recordSize:][:prefixSize] }
+		n := len(records) / recordSize
+		i := sort.Search(n, func(i int) bool {
+			return bytes.Compare(record(i), hash[:prefixSize]) >= 0
+		})
+		if i < n && bytes.Equal(record(i), hash[:prefixSize]) {
+			return true
+		}
+	}
+	return false
 }
 
 // WriteFile makes a table file at path with the keys with the given hashes,

@@ -99,7 +99,7 @@ func testHash(i int) [sha256.Size]byte {
 
 func TestTable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "table")
-	if _, err := Open(path, nil); !errors.Is(err, os.ErrNotExist) {
+	if _, err := Open([]string{path}, nil); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file: got %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestTable(t *testing.T) {
 		if info.Size() != int64(32+16*n) {
 			t.Errorf("table of %d keys is %d bytes", n, info.Size())
 		}
-		table, err := Open(path, nil)
+		table, err := Open([]string{path}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestTable(t *testing.T) {
 	if err := WriteFile(path, [][sha256.Size]byte{h}); err != nil {
 		t.Fatal(err)
 	}
-	table, err := Open(path, nil)
+	table, err := Open([]string{path}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +170,102 @@ func TestTable(t *testing.T) {
 	if other, _ := Hash(ecdsaKey(t, elliptic.P256(), debianP256)); table.Contains(other) {
 		t.Error("the table contains another key")
 	}
+}
+
+// labelValue returns the value of the metric of c with the given path label.
+func labelValue(t testing.TB, c prometheus.Collector, path string) float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c)
+	families, err := reg.Gather()
+	if err != nil || len(families) != 1 {
+		t.Fatalf("unexpected metrics: %v, %v", families, err)
+	}
+	for _, m := range families[0].GetMetric() {
+		if l := m.GetLabel(); len(l) == 1 && l[0].GetName() == "path" && l[0].GetValue() == path {
+			return m.GetGauge().GetValue() + m.GetCounter().GetValue()
+		}
+	}
+	t.Fatalf("no metric for %s", path)
+	return 0
+}
+
+// TestTableFiles checks that a table has the keys of all its files, and that
+// each file is reloaded on its own.
+func TestTableFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		weak, compromised := filepath.Join(dir, "weak"), filepath.Join(dir, "compromised")
+		if err := WriteFile(weak, [][sha256.Size]byte{testHash(1), testHash(2)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFile(compromised, [][sha256.Size]byte{testHash(3)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(nil, nil); err == nil {
+			t.Error("Open with no files succeeded")
+		}
+		if _, err := Open([]string{weak, filepath.Join(dir, "missing")}, nil); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("missing second file: got %v", err)
+		}
+		table, err := Open([]string{weak, compromised}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- table.Run(ctx) }()
+		expect := func(present []int, absent ...int) {
+			t.Helper()
+			for _, i := range present {
+				if !table.Contains(testHash(i)) {
+					t.Errorf("key %d is not in the table", i)
+				}
+			}
+			for _, i := range absent {
+				if table.Contains(testHash(i)) {
+					t.Errorf("key %d is in the table", i)
+				}
+			}
+		}
+		expect([]int{1, 2, 3}, 4)
+
+		// When a file is replaced, only its keys change.
+		if err := WriteFile(compromised, [][sha256.Size]byte{testHash(4), testHash(5), testHash(6)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expect([]int{1, 2, 4, 5, 6}, 3)
+
+		// A file that can't be loaded doesn't stop the others from loading.
+		if err := os.Remove(weak); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFile(compromised, [][sha256.Size]byte{testHash(7)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expect([]int{1, 2, 7}, 4, 5, 6)
+
+		for _, tc := range []struct {
+			path            string
+			records, errors float64
+		}{{weak, 2, 1}, {compromised, 1, 0}} {
+			if n := labelValue(t, table.records, tc.path); n != tc.records {
+				t.Errorf("%s has %v records, want %v", tc.path, n, tc.records)
+			}
+			if n := labelValue(t, table.reloadErrors, tc.path); n != tc.errors {
+				t.Errorf("%s has %v reload errors, want %v", tc.path, n, tc.errors)
+			}
+		}
+
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v", err)
+		}
+	})
 }
 
 // tableFile returns a table file with the given records.
@@ -189,7 +285,7 @@ func TestTableInvalid(t *testing.T) {
 	if err := os.WriteFile(path, tableFile(3, a, b, c), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	table, err := Open(path, nil)
+	table, err := Open([]string{path}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +298,7 @@ func TestTableInvalid(t *testing.T) {
 	if err := os.WriteFile(path, tableFile(2, a, "aaaaaaaaaaaaaaa\x01"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(path, nil); err != nil {
+	if _, err := Open([]string{path}, nil); err != nil {
 		t.Error(err)
 	}
 
@@ -222,7 +318,7 @@ func TestTableInvalid(t *testing.T) {
 		if err := os.WriteFile(path, file, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Open(path, nil); err == nil {
+		if _, err := Open([]string{path}, nil); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
 	}
@@ -246,7 +342,7 @@ func TestTableReload(t *testing.T) {
 		if err := WriteFile(path, [][sha256.Size]byte{testHash(1)}); err != nil {
 			t.Fatal(err)
 		}
-		table, err := Open(path, nil)
+		table, err := Open([]string{path}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +407,7 @@ func TestTableReload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		copy(file[8:24], table.current.Load().cookie[:])
+		copy(file[8:24], table.files[0].current.Load().cookie[:])
 		if err := os.WriteFile(path, file, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -323,10 +419,10 @@ func TestTableReload(t *testing.T) {
 		if err := WriteFile(path, [][sha256.Size]byte{testHash(2), testHash(3)}); err != nil {
 			t.Fatal(err)
 		}
-		before := table.current.Load()
+		before := table.files[0].current.Load()
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if table.current.Load() == before {
+		if table.files[0].current.Load() == before {
 			t.Error("a file with the same records was not loaded")
 		}
 

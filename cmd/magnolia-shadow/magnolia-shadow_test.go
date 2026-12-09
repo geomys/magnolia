@@ -134,7 +134,7 @@ func newTestCA(t *testing.T) (addr, dir string) {
 	if err := weakkeys.WriteFile(weakKeysPath, nil); err != nil {
 		t.Fatal(err)
 	}
-	weakKeys, err := weakkeys.Open(weakKeysPath, nil)
+	weakKeys, err := weakkeys.Open([]string{weakKeysPath}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
