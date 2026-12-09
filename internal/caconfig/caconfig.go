@@ -13,14 +13,15 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"filippo.io/torchwood"
+	"geomys.org/magnolia/internal/cosigners"
 	"geomys.org/magnolia/internal/durable"
 	"geomys.org/magnolia/internal/immutable"
-	"geomys.org/magnolia/internal/tlogmirror"
+	"geomys.org/magnolia/internal/mtc"
 	"golang.org/x/crypto/hkdf"
 	"gopkg.in/yaml.v3"
 )
@@ -68,6 +69,14 @@ type Config struct {
 	// domains, the Public Suffix List, and the special-purpose address
 	// registries are cached. It will be created if it doesn't already exist.
 	NameLists string
+
+	// Cosigners is the path to the directory where the list of cosigners
+	// published by Chrome is cached. It will be created if it doesn't already
+	// exist. The list is fetched every hour, and the issuance log is
+	// uploaded to its mirrors, see Issuer.Realm. Optional. If missing, the
+	// list is not fetched, and the only mirrors are the ones in
+	// Issuer.Mirrors.
+	Cosigners string
 
 	// WeakKeys are the paths to the tables of known weak keys, such as the
 	// one made by magnolia-weak-keys. There must be at least one.
@@ -140,27 +149,42 @@ type IssuerConfig struct {
 	// means no limit.
 	PoolSize int
 
-	// Mirrors are the c2sp.org/tlog-mirror mirrors the issuance log is uploaded
-	// to. If there is at least one Cosigner, every certificate will have a
-	// cosignature by one of them. The others are only kept up to date, and
-	// never hold back issuance.
-	Mirrors []MirrorConfig
-}
+	// Realm is the realm of the CA in the list of cosigners,
+	// "PUBLICLY_TRUSTED" or "UNTRUSTED_VALIDATION_ONLY". The issuance log is
+	// uploaded to the c2sp.org/tlog-mirror mirrors of this realm that are
+	// Candidate, Qualified, or Usable in the list. Required if Cosigners is
+	// set.
+	Realm string
 
-type MirrorConfig struct {
-	// Cosigner is whether the cosignatures of the mirror go in certificates.
-	// It must not be set for a mirror operated by the CA.
-	Cosigner bool
-
-	// SubmissionPrefix is the URL of the mirror's submission prefix, such
-	// as "https://mirror.example.com", without a trailing slash.
-	SubmissionPrefix string
-
-	// VerifierKey is the verifier key of the mirror's cosigner. A Cosigner
-	// is named "oid/1.3.6.1.4.1." followed by its trust anchor ID.
+	// CosignerMirrors are the cosigner IDs of the mirrors whose cosignatures
+	// go in certificates, such as "66252.128.0". If there is at least one,
+	// every certificate has a cosignature by one of them, and nothing is
+	// issued while none of them can cosign.
 	//
-	// TODO: fetch these from cosigners.json.
-	VerifierKey string
+	// A mirror from the list of cosigners only cosigns while it is Usable.
+	// The mirrors that are not here are only kept up to date, and never hold
+	// back issuance. A mirror operated by the CA must not be here.
+	CosignerMirrors []string
+
+	// Mirrors is the path to a directory with extra mirrors that are not in
+	// the list of cosigners. It is read once, at start. Optional.
+	//
+	// The directory has the two files of a list of cosigners. cosigners.json
+	// needs only these fields
+	//
+	//	{"mirrors": [{
+	//	    "base_id": "66252.99999.0",
+	//	    "submission_prefix": "https://mirror.example.com",
+	//	    "key_sha256": "<hex SHA-256 of the SubjectPublicKeyInfo>"
+	//	}]}
+	//
+	// and cosigners.pem has a PUBLIC KEY block for each key.
+	//
+	// If a mirror is also in the Chrome list of cosigners, the state of the
+	// entry in the Chrome list decides how the mirror is used. If the two
+	// entries have different keys or submission prefixes, the ones in the
+	// Chrome list is used, and that mirror is not used as a cosigner.
+	Mirrors string
 }
 
 // Load reads and parses a configuration file. Unknown keys are rejected.
@@ -292,25 +316,54 @@ func (c *IssuerConfig) Verifiers() (caCosigner, evidenceLog *torchwood.Cosignatu
 	return caCosigner, evidenceLog, nil
 }
 
-// MirrorClients returns a client for each of Mirrors, in order. The clients
-// make their requests with hc.
-func (c *IssuerConfig) MirrorClients(hc *http.Client) ([]*tlogmirror.Client, error) {
-	var clients []*tlogmirror.Client
-	for i, m := range c.Mirrors {
-		if m.VerifierKey == "" {
-			return nil, fmt.Errorf("mirror %d: missing VerifierKey", i)
+// MirrorSelector reads the Issuer.Mirrors directory, and returns a function
+// that selects the mirrors of the issuance log, as documented on the Issuer
+// fields. published is the current list of cosigners published by Chrome. It
+// is nil if Cosigners is not set, or if the list was never fetched.
+func (c *Config) MirrorSelector() (func(published *cosigners.List) *cosigners.Selection, error) {
+	realm := c.Issuer.Realm
+	switch realm {
+	case cosigners.PubliclyTrusted, cosigners.UntrustedValidationOnly:
+	case "":
+		if c.Cosigners != "" {
+			return nil, errors.New("missing Realm, which Cosigners requires")
 		}
-		v, err := torchwood.NewCosignatureVerifier(m.VerifierKey)
-		if err != nil {
-			return nil, fmt.Errorf("mirror %d: invalid VerifierKey: %w", i, err)
-		}
-		client, err := tlogmirror.NewClient(m.SubmissionPrefix, v, hc)
-		if err != nil {
-			return nil, fmt.Errorf("mirror %d (%s): %w", i, v.Name(), err)
-		}
-		clients = append(clients, client)
+	default:
+		return nil, fmt.Errorf("invalid Realm %q", realm)
 	}
-	return clients, nil
+	var manual *cosigners.List
+	if c.Issuer.Mirrors != "" {
+		var err error
+		manual, err = cosigners.Load(c.Issuer.Mirrors)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't read Mirrors: %w", err)
+		}
+		if len(manual.Skipped) > 0 {
+			return nil, fmt.Errorf("invalid Mirrors: %w", errors.Join(manual.Skipped...))
+		}
+	}
+	var allowed []mtc.TrustAnchorID
+	for _, s := range c.Issuer.CosignerMirrors {
+		id, err := mtc.ParseTrustAnchorID(s)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("invalid ID %q in CosignerMirrors: %w", s, err)
+		case s == c.Issuer.CAID:
+			return nil, errors.New("the CA is in CosignerMirrors")
+		case slices.Contains(allowed, id):
+			return nil, fmt.Errorf("duplicate ID %q in CosignerMirrors", s)
+		}
+		// Without the list of cosigners, a mirror that is not in Mirrors
+		// would never show up, and nothing would be issued.
+		if c.Cosigners == "" && (manual == nil || !slices.ContainsFunc(manual.Mirrors,
+			func(m cosigners.Mirror) bool { return m.ID == id })) {
+			return nil, fmt.Errorf("mirror %q in CosignerMirrors is not in Mirrors, and Cosigners is not set", s)
+		}
+		allowed = append(allowed, id)
+	}
+	return func(published *cosigners.List) *cosigners.Selection {
+		return cosigners.Select(published, manual, realm, allowed)
+	}, nil
 }
 
 // parseVerifierKey parses the verifier key in the named field, which must be

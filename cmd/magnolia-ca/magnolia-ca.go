@@ -28,6 +28,7 @@ import (
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/ca"
 	"geomys.org/magnolia/internal/caconfig"
+	"geomys.org/magnolia/internal/cosigners"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/namelists"
 	"geomys.org/magnolia/internal/synchronizer"
@@ -121,23 +122,31 @@ func main() {
 		fatalError(issuerLogger, "failed to open lock database", "err", err)
 	}
 	magnoliaMetrics.MustRegister(signer.Metrics()...)
-	mirrorClients, err := c.Issuer.MirrorClients(&http.Client{
-		Timeout:   30 * time.Second,
-		Transport: userAgentTransport{},
-	})
+	selectMirrors, err := c.MirrorSelector()
 	if err != nil {
 		fatalError(issuerLogger, "failed to configure mirrors", "err", err)
 	}
-	var mirrors, cosignerMirrors, followerMirrors []*lockstep.Mirror
-	for i, mc := range mirrorClients {
-		m := lockstep.NewMirror(mc)
-		mirrors = append(mirrors, m)
-		if c.Issuer.Mirrors[i].Cosigner {
-			cosignerMirrors = append(cosignerMirrors, m)
-		} else {
-			followerMirrors = append(followerMirrors, m)
+	var cosignerList *cosigners.Fetcher
+	var published *cosigners.List
+	if c.Cosigners != "" {
+		cosignerList, err = cosigners.Open(cosigners.Config{
+			Dir:    c.Cosigners,
+			Logger: logger,
+		})
+		if err != nil {
+			fatalError(logger, "failed to open the list of cosigners", "err", err)
 		}
+		magnoliaMetrics.MustRegister(cosignerList.Metrics()...)
+		// If the list is not cached, the CA starts with the mirrors of the
+		// Mirrors directory, and gets the others when the list is fetched.
+		published = cosignerList.List()
 	}
+	mirrorRegistry := newMirrorRegistry(issuerLogger, &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: userAgentTransport{},
+	})
+	magnoliaMetrics.MustRegister(mirrorRegistry.Metrics()...)
+	mirrors := mirrorRegistry.set(selectMirrors(published))
 	iss, err := ca.LoadIssuer(ctx, ca.IssuerConfig{
 		CAID:       c.Issuer.CAID,
 		ReadPrefix: c.Issuer.ReadPrefix,
@@ -150,11 +159,8 @@ func main() {
 			IssuanceVerifiers: []*torchwood.CosignatureVerifier{caCosigner.Verifier()},
 			EvidenceOrigin:    c.Issuer.EvidenceOrigin,
 			EvidenceVerifiers: []*torchwood.CosignatureVerifier{evidenceSigner.Verifier()},
-			Mirrors: &lockstep.MirrorSet{
-				Cosigners: cosignerMirrors,
-				Followers: followerMirrors,
-			},
-			MirrorCosignature: len(cosignerMirrors) > 0,
+			Mirrors:           mirrors,
+			MirrorCosignature: len(c.Issuer.CosignerMirrors) > 0,
 		},
 		SequencingPeriod: c.Issuer.SequencingPeriod(),
 	})
@@ -172,7 +178,17 @@ func main() {
 		fatalError(issuerLogger, "failed to create mirror synchronizer", "err", err)
 	}
 	magnoliaMetrics.MustRegister(mirrorSync.Metrics()...)
-	mirrorSync.Start(ctx, mirrors)
+	mirrorSync.Start(ctx, allMirrors(mirrors))
+	if cosignerList != nil {
+		go cosignerList.Run(ctx, func(published *cosigners.List) {
+			mirrors := mirrorRegistry.set(selectMirrors(published))
+			if err := iss.SetMirrors(mirrors); err != nil {
+				issuerLogger.Error("failed to apply the list of cosigners, the mirrors are unchanged", "err", err)
+				return
+			}
+			mirrorSync.Start(ctx, allMirrors(mirrors))
+		})
+	}
 
 	nonceKey, err := caconfig.ReadNonceKey(c.NonceKey)
 	if err != nil {
