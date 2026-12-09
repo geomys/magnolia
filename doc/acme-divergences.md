@@ -21,5 +21,10 @@ Account objects do not have the `orders` field.
 Authorizations can't be deactivated. They belong to a single order and expire
 with it.
 
+## [Section 7.6](https://www.rfc-editor.org/info/rfc8555#section-7.6)
+
+Certificates can't be revoked through ACME, and the directory has no
+`revokeCert` field. Revocation is requested out of band.
+
 [RFC 8555]: https://www.rfc-editor.org/info/rfc8555
 [RFC 9964]: https://www.rfc-editor.org/info/rfc9964

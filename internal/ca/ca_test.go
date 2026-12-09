@@ -104,17 +104,14 @@ func newWeakKeys(t testing.TB, keys ...crypto.PublicKey) *weakkeys.Table {
 	return table
 }
 
-// newCAWithConfig is like newCA, but with the Names, WeakKeys, Accounts, and
-// ShadowExperiment of the given configuration. The defaults are a table with
-// no keys, and a new accounts database.
+// newCAWithConfig is like newCA, but with the Names, WeakKeys, and
+// ShadowExperiment of the given configuration. The default is a table with no
+// keys.
 func newCAWithConfig(t testing.TB, iss *ca.Issuer, config ca.Config) *ca.CA {
 	t.Helper()
-	accounts := config.Accounts
-	if accounts == "" {
-		accounts = filepath.Join(t.TempDir(), "accounts.db")
-		if err := ca.CreateAccounts(accounts); err != nil {
-			t.Fatal(err)
-		}
+	accounts := filepath.Join(t.TempDir(), "accounts.db")
+	if err := ca.CreateAccounts(accounts); err != nil {
+		t.Fatal(err)
 	}
 	if config.WeakKeys == nil {
 		config.WeakKeys = newWeakKeys(t)

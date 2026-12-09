@@ -1,5 +1,14 @@
 # Synchronous replication for SQLite
 
+> **Note:** Magnolia may not use this design at first. The accounts database can
+> instead be replicated asynchronously with Litestream. If the CA machine is
+> lost, so is the last second or so of account changes. That is acceptable on
+> disaster recovery, because an ACME account key authorizes little:
+> authorizations are not reused across orders, orders can't be listed, and
+> certificates can't be revoked through ACME. Revocation requests can't be lost,
+> and they are handled by a separate system. Supporting dns-persist-01 would
+> make the account a standing authorization, and would need this design.
+
 ## High-level design
 
 Each write transaction is captured as a SQLite session patchset and appended to a remote log before the local `COMMIT`. A transaction is reported committed only after the append is acknowledged, so the log contains every committed transaction.
