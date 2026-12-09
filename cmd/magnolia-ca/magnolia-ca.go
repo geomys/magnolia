@@ -150,8 +150,11 @@ func main() {
 			IssuanceVerifiers: []*torchwood.CosignatureVerifier{caCosigner.Verifier()},
 			EvidenceOrigin:    c.Issuer.EvidenceOrigin,
 			EvidenceVerifiers: []*torchwood.CosignatureVerifier{evidenceSigner.Verifier()},
-			CosignerMirrors:   cosignerMirrors,
-			FollowerMirrors:   followerMirrors,
+			Mirrors: &lockstep.MirrorSet{
+				Cosigners: cosignerMirrors,
+				Followers: followerMirrors,
+			},
+			MirrorCosignature: len(cosignerMirrors) > 0,
 		},
 		SequencingPeriod: c.Issuer.SequencingPeriod(),
 	})
@@ -162,7 +165,6 @@ func main() {
 	}
 	mirrorSync, err := synchronizer.New(synchronizer.Config{
 		Logger:  issuerLogger,
-		Mirrors: mirrors,
 		Signer:  signer,
 		Backend: backend,
 	})
@@ -170,7 +172,7 @@ func main() {
 		fatalError(issuerLogger, "failed to create mirror synchronizer", "err", err)
 	}
 	magnoliaMetrics.MustRegister(mirrorSync.Metrics()...)
-	go mirrorSync.Run(ctx)
+	mirrorSync.Start(ctx, mirrors)
 
 	nonceKey, err := caconfig.ReadNonceKey(c.NonceKey)
 	if err != nil {

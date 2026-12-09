@@ -479,9 +479,7 @@ func TestSignerErrors(t *testing.T) {
 			}
 			return tl.signer.Checkpoints(ctx)
 		})
-		s := startSynchronizer(t, synchronizer.Config{
-			Mirrors: []*lockstep.Mirror{m}, Signer: signer, Backend: tl.backend,
-		})
+		s := startSynchronizer(t, synchronizer.Config{Signer: signer, Backend: tl.backend}, m)
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		tl.checkSynced(m, fake, 300)
@@ -507,9 +505,7 @@ func TestMirrorAhead(t *testing.T) {
 			}
 			return w.tl.signer.Checkpoints(ctx)
 		})
-		s := startSynchronizer(t, synchronizer.Config{
-			Mirrors: []*lockstep.Mirror{m}, Signer: signer, Backend: w.tl.backend,
-		})
+		s := startSynchronizer(t, synchronizer.Config{Signer: signer, Backend: w.tl.backend}, m)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		checkBehind(t, m)
@@ -818,6 +814,100 @@ func TestFollowerMirrors(t *testing.T) {
 			synctest.Wait()
 			tl.checkSynced(follower, fake, 10)
 		})
+	})
+}
+
+// The mirrors change while the CA is running. TestChangedMirrors checks that the
+// synchronizer catches up the new mirrors, keeps the remaining ones current,
+// and stops uploading to the removed ones.
+func TestChangedMirrors(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		keys := newKeys(t)
+		fake1, fake2, fake3 := newFake(t, keys, "example.com/mirror1"), newFake(t, keys, "example.com/mirror2"), newFake(t, keys, "example.com/mirror3")
+		m1, m2, m3 := lockstep.NewMirror(fake1.Client()), lockstep.NewMirror(fake2.Client()), lockstep.NewMirror(fake3.Client())
+		tl := newTestLogWithFollowers(t, "main", keys, []*lockstep.Mirror{m1}, []*lockstep.Mirror{m2})
+		s := tl.synchronize(m1, m2)
+		// setMirrors replaces the mirrors of the sequencer and of the
+		// synchronizer.
+		setMirrors := func(cosigners, followers []*lockstep.Mirror) {
+			t.Helper()
+			if err := tl.logs.SetMirrors(&lockstep.MirrorSet{Cosigners: cosigners, Followers: followers}); err != nil {
+				t.Fatal(err)
+			}
+			tl.mirrors = cosigners
+			s.Start(t.Context(), slices.Concat(cosigners, followers))
+		}
+
+		tl.grow(10)
+		time.Sleep(2 * period)
+		synctest.Wait()
+		tl.checkSynced(m1, fake1, 10)
+		tl.checkSynced(m2, fake2, 10)
+
+		// The first mirror is removed, the second one becomes a cosigner,
+		// and a new one is added. add checks that every pool is cosigned by
+		// one of the two.
+		requests1 := logRequests(fake1)
+		setMirrors([]*lockstep.Mirror{m2, m3}, nil)
+		synctest.Wait()
+		tl.checkSynced(m3, fake3, 10)
+		for range 5 {
+			tl.grow(2)
+		}
+		time.Sleep(2 * period)
+		synctest.Wait()
+		tl.checkSynced(m2, fake2, 20)
+		tl.checkSynced(m3, fake3, 20)
+		tl.checkMirror(fake1, 10)
+		if n := requests1.count(""); n != 0 {
+			t.Errorf("got %d requests to the removed mirror", n)
+		}
+		if got := metricsOf(t, s, m1); got != (syncMetrics{}) {
+			t.Errorf("removed mirror: got metrics %+v", got)
+		}
+		if got := metricsOf(t, s, m2); got.syncs != 2 || got.uploaded != 10 || got.errors != 0 {
+			t.Errorf("second mirror: got %+v, expected a sync at the start and one as a follower", got)
+		}
+		if got := metricsOf(t, s, m3); got.syncs != 1 || got.uploaded != 10 || got.errors != 0 {
+			t.Errorf("new mirror: got %+v, expected one sync", got)
+		}
+
+		// A mirror that is replaced by another one with the same name starts
+		// behind, and keeps the metrics.
+		m3b := lockstep.NewMirror(fake3.Client())
+		setMirrors([]*lockstep.Mirror{m2}, []*lockstep.Mirror{m3b})
+		synctest.Wait()
+		tl.checkSynced(m3b, fake3, 20)
+		if got := metricsOf(t, s, m3b); got.syncs != 2 || got.uploaded != 10 || got.errors != 0 {
+			t.Errorf("replaced mirror: got %+v, expected one more sync", got)
+		}
+
+		// A mirror that doesn't respond doesn't hold back a change. If it
+		// stays, its sync starts again, and it can be removed.
+		hungFake := newFake(t, keys, "example.com/hung")
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		hungRequests := logRequests(hungFake)
+		hungRequests.respond(func(endpoint string) (status int) {
+			<-release
+			return 0
+		})
+		hung := lockstep.NewMirror(hungFake.Client())
+		setMirrors([]*lockstep.Mirror{m2}, []*lockstep.Mirror{m3b, hung})
+		synctest.Wait()
+		checkBehind(t, hung)
+		setMirrors([]*lockstep.Mirror{m2}, []*lockstep.Mirror{m3b, hung})
+		synctest.Wait()
+		checkBehind(t, hung)
+		if n := hungRequests.count(""); n != 2 {
+			t.Errorf("got %d requests to the mirror that doesn't respond, expected one for each set", n)
+		}
+		setMirrors([]*lockstep.Mirror{m2}, []*lockstep.Mirror{m3b})
+		tl.grow(5)
+		time.Sleep(2 * period)
+		synctest.Wait()
+		tl.checkSynced(m2, fake2, 25)
+		tl.checkSynced(m3b, fake3, 25)
 	})
 }
 

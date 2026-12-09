@@ -702,7 +702,7 @@ func lintStandalone(t testing.TB, logs lockstep.Config, der []byte) error {
 	for _, v := range logs.IssuanceVerifiers {
 		cas = append(cas, cosigner(v))
 	}
-	for _, m := range logs.CosignerMirrors {
+	for _, m := range logs.Mirrors.Cosigners {
 		mirrors = append(mirrors, cosigner(m.Client().Verifier()))
 	}
 	linter, err := lint.New()
@@ -736,66 +736,74 @@ func cosignerIDs(t testing.TB, signatures []byte) []string {
 	return ids
 }
 
+// issueStandalone gets a certificate for name issued, and returns the
+// standalone certificate assembled from its files, with the IDs of its
+// cosigners. The certificate must be the only entry of its pool.
+func issueStandalone(t testing.TB, c *acmetest.Client, backend lockstep.Backend, name string) (der []byte, ids []string) {
+	t.Helper()
+	fetch := func(key string) []byte {
+		t.Helper()
+		b, err := backend.Fetch(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	_, finalizeURL := readyOrder(t, c, name)
+	csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{name}})
+	resp := finalize(c, finalizeURL, csr)
+	if resp.StatusCode != 200 {
+		t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
+	}
+	certURL, _ := resp.JSON.(map[string]any)["certificate"].(string)
+	indexString, token, _ := strings.Cut(path.Base(certURL), "-")
+	index, err := strconv.ParseInt(indexString, 10, 64)
+	if err != nil {
+		t.Fatalf("unexpected certificate URL %q", certURL)
+	}
+	date := path.Base(path.Dir(certURL))
+
+	// The certificate is the only entry of its pool, so its subtree is the
+	// entry itself.
+	signatures := fetch("subtrees/" + ca.IndexPath(index) + "-" + strconv.FormatInt(index+1, 10))
+	// The certificate file is the TBSCertificate followed by the rest of the
+	// proof.
+	file := cryptobyte.String(fetch("certs/" + date + "/" + ca.IndexPath(index) + "-" + token))
+	var tbs cryptobyte.String
+	if !file.ReadASN1Element(&tbs, asn1.SEQUENCE) {
+		t.Fatal("malformed certificate file")
+	}
+	der, err = mtc.Certificate(tbs, slices.Concat(file, signatures))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der, cosignerIDs(t, signatures)
+}
+
 // TestFinalizeMirrors verifies that a certificate carries the cosignature of
 // the CA and of the mirror that cosigned its subtree, whichever that is.
 func TestFinalizeMirrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := newTestIssuerConfig(t)
-		config.Logs.CosignerMirrors = append(config.Logs.CosignerMirrors,
+		config.Logs.Mirrors.Cosigners = append(config.Logs.Mirrors.Cosigners,
 			newTestMirror(t, "oid/1.3.6.1.4.1.66252.99999.2", config.Logs.IssuanceVerifiers...))
 		iss := startTestIssuer(t, config)
 		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
 		c := acmetest.NewClient(t, srv.Client(), directoryURL)
-		fetch := func(key string) []byte {
-			t.Helper()
-			b, err := config.Logs.Backend.Fetch(t.Context(), key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
-		}
 
 		for i, tt := range []struct {
 			down *lockstep.Mirror
 			want []string
 		}{
-			{config.Logs.CosignerMirrors[0], []string{testCAID, "66252.99999.2"}},
-			{config.Logs.CosignerMirrors[1], []string{"66252.99999.0", testCAID}},
+			{config.Logs.Mirrors.Cosigners[0], []string{testCAID, "66252.99999.2"}},
+			{config.Logs.Mirrors.Cosigners[1], []string{"66252.99999.0", testCAID}},
 		} {
 			fakeMirror(t, tt.down).Intercept(func(r *http.Request) (status int) {
 				return http.StatusServiceUnavailable
 			})
-			name := string(rune('a'+i)) + ".example"
-			_, finalizeURL := readyOrder(t, c, name)
-			csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{name}})
-			resp := finalize(c, finalizeURL, csr)
-			if resp.StatusCode != 200 {
-				t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
-			}
-			certURL, _ := resp.JSON.(map[string]any)["certificate"].(string)
-			indexString, token, _ := strings.Cut(path.Base(certURL), "-")
-			index, err := strconv.ParseInt(indexString, 10, 64)
-			if err != nil {
-				t.Fatalf("unexpected certificate URL %q", certURL)
-			}
-			date := path.Base(path.Dir(certURL))
-
-			// The certificate is the only entry of its pool, so its subtree
-			// is the entry itself.
-			signatures := fetch("subtrees/" + ca.IndexPath(index) + "-" + strconv.FormatInt(index+1, 10))
-			if ids := cosignerIDs(t, signatures); !slices.Equal(ids, tt.want) {
-				t.Errorf("certificate %d is cosigned by %v, want %v", index, ids, tt.want)
-			}
-			// The certificate file is the TBSCertificate followed by the rest
-			// of the proof.
-			file := cryptobyte.String(fetch("certs/" + date + "/" + ca.IndexPath(index) + "-" + token))
-			var tbs cryptobyte.String
-			if !file.ReadASN1Element(&tbs, asn1.SEQUENCE) {
-				t.Fatal("malformed certificate file")
-			}
-			der, err := mtc.Certificate(tbs, slices.Concat(file, signatures))
-			if err != nil {
-				t.Fatal(err)
+			der, ids := issueStandalone(t, c, config.Logs.Backend, string(rune('a'+i))+".example")
+			if !slices.Equal(ids, tt.want) {
+				t.Errorf("certificate %d is cosigned by %v, want %v", i, ids, tt.want)
 			}
 			if err := lintStandalone(t, config.Logs, der); err != nil {
 				t.Error(err)
@@ -804,6 +812,71 @@ func TestFinalizeMirrors(t *testing.T) {
 			fakeMirror(t, tt.down).Intercept(nil)
 			synctest.Wait()
 			syncTestMirrors(t, config)
+		}
+	})
+}
+
+// TestFinalizeSetMirrors verifies that after the mirrors are replaced,
+// certificates carry the cosignature of one of the new mirrors, and pass the
+// post-issuance lint with them.
+func TestFinalizeSetMirrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestIssuerConfig(t)
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+
+		der, ids := issueStandalone(t, c, config.Logs.Backend, "a.example")
+		if want := []string{"66252.99999.0", testCAID}; !slices.Equal(ids, want) {
+			t.Errorf("certificate is cosigned by %v, want %v", ids, want)
+		}
+		if err := lintStandalone(t, config.Logs, der); err != nil {
+			t.Error(err)
+		}
+
+		// A set that can't cosign certificates is rejected, and the mirrors
+		// stay the same.
+		for name, m := range map[string]*lockstep.Mirror{
+			"mirror not named after a trust anchor ID": newTestMirror(t, "example.com/mirror"),
+			"mirror with the name of the CA":           newTestMirror(t, "oid/1.3.6.1.4.1."+testCAID),
+		} {
+			if err := iss.SetMirrors(&lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{m}}); err == nil {
+				t.Errorf("%s: SetMirrors returned no error", name)
+			}
+		}
+		if err := iss.SetMirrors(nil); err == nil {
+			t.Error("SetMirrors(nil) returned no error")
+		}
+		synctest.Wait()
+		syncTestMirrors(t, config)
+		if _, ids := issueStandalone(t, c, config.Logs.Backend, "b.example"); !slices.Equal(ids, []string{"66252.99999.0", testCAID}) {
+			t.Errorf("certificate is cosigned by %v after rejected sets", ids)
+		}
+
+		// The mirror is replaced by a new one, which starts behind.
+		newConfig := config
+		newConfig.Logs.Mirrors = &lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{
+			newTestMirror(t, "oid/1.3.6.1.4.1.66252.99999.2", config.Logs.IssuanceVerifiers...),
+		}}
+		if err := iss.SetMirrors(newConfig.Logs.Mirrors); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		syncTestMirrors(t, newConfig)
+		der, ids = issueStandalone(t, c, config.Logs.Backend, "c.example")
+		if want := []string{testCAID, "66252.99999.2"}; !slices.Equal(ids, want) {
+			t.Errorf("certificate is cosigned by %v, want %v", ids, want)
+		}
+		if err := lintStandalone(t, newConfig.Logs, der); err != nil {
+			t.Error(err)
+		}
+		if err := lintStandalone(t, config.Logs, der); err == nil {
+			t.Error("the certificate passes the lint with the old mirrors")
+		}
+
+		// The first mirror was not submitted to after it was removed.
+		if size := fakeMirror(t, config.Logs.Mirrors.Cosigners[0]).Size(testIssuanceOrigin); size != 3 {
+			t.Errorf("the removed mirror has size %d, expected 3", size)
 		}
 	})
 }

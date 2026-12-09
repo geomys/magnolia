@@ -115,7 +115,7 @@ func syncTestMirrors(t testing.TB, config ca.IssuerConfig) {
 	tiles := mirrortest.Tiles(func(ctx context.Context, path string) ([]byte, error) {
 		return config.Logs.Backend.Fetch(ctx, "issuance/"+path)
 	})
-	for _, m := range config.Logs.CosignerMirrors {
+	for _, m := range config.Logs.Mirrors.Cosigners {
 		if _, behind := m.Behind(); !behind {
 			continue
 		}
@@ -180,9 +180,10 @@ func newTestIssuerConfigIn(t testing.TB, dir string) ca.IssuerConfig {
 	for _, s := range evidenceSigners {
 		logs.EvidenceVerifiers = append(logs.EvidenceVerifiers, s.Verifier())
 	}
-	logs.CosignerMirrors = []*lockstep.Mirror{
+	logs.Mirrors = &lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{
 		newTestMirror(t, "oid/1.3.6.1.4.1.66252.99999.0", logs.IssuanceVerifiers...),
-	}
+	}}
+	logs.MirrorCosignature = true
 	return ca.IssuerConfig{CAID: testCAID, ReadPrefix: testReadPrefix, Logs: logs, SequencingPeriod: testSequencingPeriod}
 }
 
@@ -234,20 +235,20 @@ func TestIssuerConfig(t *testing.T) {
 			c.Logs.IssuanceVerifiers = append(c.Logs.IssuanceVerifiers, s.Verifier())
 		}, "not an ML-DSA cosigner"},
 		{"CA cosigner as a mirror", func(c *ca.IssuerConfig) {
-			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors,
+			c.Logs.Mirrors.Cosigners = append(c.Logs.Mirrors.Cosigners,
 				newTestMirror(t, c.Logs.IssuanceVerifiers[0].Name()))
 			c.Logs.IssuanceVerifiers = append(c.Logs.IssuanceVerifiers[1:],
 				newTestSigner(t, "oid/1.3.6.1.4.1.66252.99999.3").Verifier())
 		}, "CA cosigner"},
 		{"mirror with the name of a verifier", func(c *ca.IssuerConfig) {
-			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors,
+			c.Logs.Mirrors.Cosigners = append(c.Logs.Mirrors.Cosigners,
 				newTestMirror(t, c.Logs.IssuanceVerifiers[0].Name()))
 		}, "duplicate"},
 		{"duplicate mirror", func(c *ca.IssuerConfig) {
-			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, c.Logs.CosignerMirrors[0])
+			c.Logs.Mirrors.Cosigners = append(c.Logs.Mirrors.Cosigners, c.Logs.Mirrors.Cosigners[0])
 		}, "duplicate"},
 		{"mirror not named after a trust anchor ID", func(c *ca.IssuerConfig) {
-			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, newTestMirror(t, "example.com/mirror"))
+			c.Logs.Mirrors.Cosigners = append(c.Logs.Mirrors.Cosigners, newTestMirror(t, "example.com/mirror"))
 		}, "not named after a trust anchor ID"},
 		{"Ed25519 mirror", func(c *ca.IssuerConfig) {
 			_, key, err := ed25519.GenerateKey(rand.Reader)
@@ -262,7 +263,7 @@ func TestIssuerConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.Logs.CosignerMirrors = append(c.Logs.CosignerMirrors, lockstep.NewMirror(client))
+			c.Logs.Mirrors.Cosigners = append(c.Logs.Mirrors.Cosigners, lockstep.NewMirror(client))
 		}, "not an ML-DSA cosigner"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

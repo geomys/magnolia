@@ -69,8 +69,20 @@ type testConfig struct {
 	// Subtrees records the calls to SubtreesSigned.
 	Subtrees *subtreesHook
 
-	// Mirrors are the mirrors behind CosignerMirrors, in the same order.
+	// Mirrors are the fake mirrors behind the cosigner mirrors of
+	// Config.Mirrors, in the same order.
 	Mirrors []*testMirror
+}
+
+// mirrorSet returns a copy of the mirror set of the config, to modify and
+// set as Config.Mirrors.
+func (c *testConfig) mirrorSet() *lockstep.MirrorSet {
+	set := &lockstep.MirrorSet{}
+	if c.Config.Mirrors != nil {
+		set.Cosigners = slices.Clone(c.Config.Mirrors.Cosigners)
+		set.Followers = slices.Clone(c.Config.Mirrors.Followers)
+	}
+	return set
 }
 
 // testMirror is a fake cosigner mirror, with the [lockstep.Mirror] for it.
@@ -89,7 +101,9 @@ func (c *testConfig) addMirror(name string) *testMirror {
 	fake.AddLog(c.IssuanceOrigin, keys...)
 	m := &testMirror{Mirror: lockstep.NewMirror(fake.Client()), Fake: fake}
 	c.Mirrors = append(c.Mirrors, m)
-	c.CosignerMirrors = append(c.CosignerMirrors, m.Mirror)
+	set := c.mirrorSet()
+	set.Cosigners = append(set.Cosigners, m.Mirror)
+	c.Config.Mirrors, c.MirrorCosignature = set, true
 	return m
 }
 
@@ -103,7 +117,9 @@ func (c *testConfig) addFollower(name string) *testMirror {
 	}
 	fake.AddLog(c.IssuanceOrigin, keys...)
 	m := &testMirror{Mirror: lockstep.NewMirror(fake.Client()), Fake: fake}
-	c.FollowerMirrors = append(c.FollowerMirrors, m.Mirror)
+	set := c.mirrorSet()
+	set.Followers = append(set.Followers, m.Mirror)
+	c.Config.Mirrors = set
 	return m
 }
 

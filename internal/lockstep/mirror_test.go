@@ -513,4 +513,132 @@ func TestMirrorNames(t *testing.T) {
 	if err := lockstep.CreateLogs(t.Context(), config.build(), nil); err == nil {
 		t.Error("two mirrors with the same name were accepted")
 	}
+
+	config = newTestConfig(t)
+	config.addMirror("example.com/mirror")
+	config.MirrorCosignature = false
+	if err := lockstep.CreateLogs(t.Context(), config.build(), nil); err == nil {
+		t.Error("a cosigner mirror was accepted without MirrorCosignature")
+	}
+}
+
+// TestSetMirrors verifies that the mirrors can be replaced between pools,
+// that a mirror keeps its state across sets, and that each subtree comes with
+// the set of its pool.
+func TestSetMirrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		m1 := config.addMirror("example.com/mirror1")
+		m2 := config.addMirror("example.com/mirror2")
+		first := &lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{m1.Mirror}, Followers: []*lockstep.Mirror{m2.Mirror}}
+		config.Config.Mirrors = first
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		var requests [2]atomic.Int64
+		for i, m := range []*testMirror{m1, m2} {
+			m.Fake.Intercept(func(r *http.Request) (status int) {
+				requests[i].Add(1)
+				return 0
+			})
+		}
+		// sequence checks that the next pool is cosigned by m, with set.
+		sequence := func(wait func() (lockstep.SequencedEntry, error), m *testMirror, set *lockstep.MirrorSet) {
+			t.Helper()
+			fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+			se, err := wait()
+			fatalIfErr(t, err)
+			if got, want := se.Subtree.Signatures[1].Cosigner, m.Client().Verifier().Name(); got != want {
+				t.Errorf("the subtree is cosigned by %q, expected %q", got, want)
+			}
+			if se.Subtree.Mirrors != set {
+				t.Error("the subtree doesn't have the mirror set of its pool")
+			}
+			synctest.Wait()
+		}
+		// waits checks that the next pool is not sequenced.
+		waits := func() func() (lockstep.SequencedEntry, error) {
+			t.Helper()
+			wait := addEntry(t, tl)
+			before := lockRow(t, tl.Config.DBPath)
+			for range 3 {
+				fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+			}
+			if !bytes.Equal(before, lockRow(t, tl.Config.DBPath)) {
+				t.Error("a checkpoint was signed while the pool was waiting for a mirror")
+			}
+			return wait
+		}
+
+		tl.SyncMirror(m1)
+		tl.SyncMirror(m2)
+		sequence(addEntry(t, tl), m1, first)
+		tl.CheckMirror(m1, 1)
+		tl.CheckMirror(m2, 0)
+
+		// The roles are swapped. The first mirror is still current, and the
+		// sequencer stops submitting to it. The second mirror was a follower,
+		// so it is behind, and the pool waits for it.
+		second := &lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{m2.Mirror}, Followers: []*lockstep.Mirror{m1.Mirror}}
+		fatalIfErr(t, tl.Logs.SetMirrors(second))
+		checkCurrent(t, m1, 1)
+		wait := waits()
+		checkCurrent(t, m1, 1)
+		checkBehind(t, m2, 0)
+		tl.SyncMirror(m2)
+		requests[0].Store(0)
+		sequence(wait, m2, second)
+		tl.CheckMirror(m1, 1)
+		tl.CheckMirror(m2, 2)
+		checkCurrent(t, m2, 2)
+		if n := requests[0].Load(); n != 0 {
+			t.Errorf("the sequencer made %d requests to a follower mirror", n)
+		}
+
+		// A set that can't be used is rejected, and the previous set stays.
+		clash := config.addMirror(issuanceOrigin)
+		for name, set := range map[string]*lockstep.MirrorSet{
+			"nil":               nil,
+			"name of the log":   {Cosigners: []*lockstep.Mirror{m1.Mirror, clash.Mirror}},
+			"same mirror twice": {Cosigners: []*lockstep.Mirror{m1.Mirror, m1.Mirror}},
+		} {
+			if err := tl.Logs.SetMirrors(set); err == nil {
+				t.Errorf("%s: SetMirrors returned no error", name)
+			}
+		}
+		sequence(addEntry(t, tl), m2, second)
+
+		// With no cosigner mirrors, pools wait for the next set. They don't
+		// go out without a mirror cosignature.
+		third := &lockstep.MirrorSet{Followers: []*lockstep.Mirror{m1.Mirror, m2.Mirror}}
+		fatalIfErr(t, tl.Logs.SetMirrors(third))
+		wait = waits()
+		tl.CheckLog(3)
+		fatalIfErr(t, tl.Logs.SetMirrors(first))
+		tl.SyncMirror(m1)
+		requests[1].Store(0)
+		sequence(wait, m1, first)
+		tl.CheckLog(4)
+		tl.CheckMirror(m1, 4)
+		tl.CheckMirror(m2, 3)
+		if n := requests[1].Load(); n != 0 {
+			t.Errorf("the sequencer made %d requests to a follower mirror", n)
+		}
+	})
+
+	// Logs without MirrorCosignature can only have follower mirrors.
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		follower := config.addFollower("example.com/follower")
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		if err := tl.Logs.SetMirrors(&lockstep.MirrorSet{Cosigners: []*lockstep.Mirror{follower.Mirror}}); err == nil {
+			t.Error("a cosigner mirror was accepted without MirrorCosignature")
+		}
+		fatalIfErr(t, tl.Logs.SetMirrors(&lockstep.MirrorSet{}))
+		wait := addEntry(t, tl)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		se, err := wait()
+		fatalIfErr(t, err)
+		if n := len(se.Subtree.Signatures); n != 1 {
+			t.Errorf("the subtree has %d signatures, expected one", n)
+		}
+	})
 }

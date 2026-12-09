@@ -178,8 +178,8 @@ func (tl *testLog) load(create bool, mirrors ...*lockstep.Mirror) {
 		IssuanceVerifiers: []*torchwood.CosignatureVerifier{tl.keys.issuance.Verifier()},
 		EvidenceOrigin:    evidenceOrigin,
 		EvidenceVerifiers: []*torchwood.CosignatureVerifier{tl.keys.evidence.Verifier()},
-		CosignerMirrors:   mirrors,
-		FollowerMirrors:   tl.followers,
+		Mirrors:           &lockstep.MirrorSet{Cosigners: mirrors, Followers: tl.followers},
+		MirrorCosignature: len(mirrors) > 0,
 	}
 	if create {
 		if err := lockstep.CreateLogs(context.Background(), config, nil); err != nil {
@@ -413,33 +413,21 @@ func checkBehind(t testing.TB, m *lockstep.Mirror) {
 func (tl *testLog) synchronize(mirrors ...*lockstep.Mirror) *synchronizer.Synchronizer {
 	tl.t.Helper()
 	return startSynchronizer(tl.t, synchronizer.Config{
-		Mirrors: mirrors,
 		Signer:  tl.signer,
 		Backend: tl.backend,
-	})
+	}, mirrors...)
 }
 
-// startSynchronizer starts a synchronizer, which is stopped at the end of
-// the test. The Logger of c is set.
-func startSynchronizer(t testing.TB, c synchronizer.Config) *synchronizer.Synchronizer {
+// startSynchronizer starts a synchronizer for the mirrors, which is stopped
+// at the end of the test. The Logger of c is set.
+func startSynchronizer(t testing.TB, c synchronizer.Config, mirrors ...*lockstep.Mirror) *synchronizer.Synchronizer {
 	t.Helper()
 	c.Logger = slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	s, err := synchronizer.New(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := s.Run(ctx); !errors.Is(err, context.Canceled) {
-			t.Errorf("Run: %v", err)
-		}
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+	s.Start(t.Context(), mirrors)
 	return s
 }
 

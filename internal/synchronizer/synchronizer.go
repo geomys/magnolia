@@ -48,11 +48,6 @@ type Fetcher interface {
 type Config struct {
 	Logger *slog.Logger
 
-	// Mirrors are brought to the latest checkpoint whenever they are behind.
-	// They are the [lockstep.Config.CosignerMirrors] and the
-	// [lockstep.Config.FollowerMirrors] of the sequencer.
-	Mirrors []*lockstep.Mirror
-
 	// Signer has the latest checkpoint of the issuance log, as its first
 	// checkpoint. The sequencer extends the tree of this checkpoint. The
 	// published checkpoint can be older.
@@ -70,9 +65,16 @@ type Synchronizer struct {
 	uploaded *prometheus.CounterVec
 	duration *prometheus.SummaryVec
 	errors   *prometheus.CounterVec
+
+	mu sync.Mutex
+	// stop ends the work of the last call to Start, and waits for it. It is
+	// nil before the first call.
+	stop func()
+	// names are the names of the mirrors of the last call to Start.
+	names map[string]bool
 }
 
-// New returns a Synchronizer, which does nothing until [Synchronizer.Run].
+// New returns a Synchronizer, which does nothing until [Synchronizer.Start].
 func New(c Config) (*Synchronizer, error) {
 	switch {
 	case c.Logger == nil:
@@ -111,15 +113,45 @@ func (s *Synchronizer) Metrics() []prometheus.Collector {
 	return []prometheus.Collector{s.size, s.uploaded, s.duration, s.errors}
 }
 
-// Run keeps the mirrors current until ctx is done. Each mirror is handled
-// independently, so one that doesn't respond doesn't hold back the others.
-func (s *Synchronizer) Run(ctx context.Context) error {
+// Start keeps mirrors current until ctx is done, or until the next call to
+// Start. Each mirror is handled independently, so one that doesn't respond
+// doesn't hold back the others. The mirrors are the cosigners and the
+// followers of the [lockstep.MirrorSet] of the sequencer.
+//
+// Start first ends the work of the previous call, and waits for its uploads
+// to stop. If that interrupts the sync of a mirror that is also in mirrors,
+// the sync starts again.
+func (s *Synchronizer) Start(ctx context.Context, mirrors []*lockstep.Mirror) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop != nil {
+		s.stop()
+	}
+
+	// Delete the metrics of mirrors that are gone.
+	names := make(map[string]bool)
+	for _, m := range mirrors {
+		names[m.Client().Verifier().Name()] = true
+	}
+	for name := range s.names {
+		if !names[name] {
+			s.size.DeleteLabelValues(name)
+			s.uploaded.DeleteLabelValues(name)
+			s.duration.DeleteLabelValues(name)
+			s.errors.DeleteLabelValues(name)
+		}
+	}
+	s.names = names
+
+	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	for _, m := range s.c.Mirrors {
+	for _, m := range mirrors {
 		wg.Go(func() { s.run(ctx, m) })
 	}
-	wg.Wait()
-	return ctx.Err()
+	s.stop = func() {
+		cancel()
+		wg.Wait()
+	}
 }
 
 // retryDelays are the waits after each consecutive failed attempt to sync a

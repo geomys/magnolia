@@ -14,6 +14,20 @@ import (
 	"golang.org/x/mod/sumdb/tlog"
 )
 
+// A MirrorSet is set of mirrors of an issuance log at a point in time.
+type MirrorSet struct {
+	// Cosigners are the mirrors whose subtree cosignatures go in standalone
+	// certificates. Each pool is submitted to all up-to-date cosigners, and
+	// its subtrees are cosigned by the first one to finish.
+	Cosigners []*Mirror
+
+	// Followers are mirrors that are only meant to be kept up to date, not
+	// to be used for cosignatures, such as the CA's own. The sequencer never
+	// submits to them or waits for them, but only marks them as behind when
+	// the issuance log grows.
+	Followers []*Mirror
+}
+
 // A Mirror is a c2sp.org/tlog-mirror mirror.
 //
 // If a cosigner mirror is current, it's submitted to and kept current by the
@@ -176,12 +190,12 @@ func packageSeq(packages []tlogmirror.Package) iter.Seq2[tlogmirror.Package, err
 
 // updateCurrentMirrors marks the mirrors that fell behind, and returns how many
 // cosigner mirrors are current now.
-func (ls *Logs) updateCurrentMirrors() (current int) {
-	for _, m := range ls.c.FollowerMirrors {
+func (ls *Logs) updateCurrentMirrors(set *MirrorSet) (current int) {
+	for _, m := range set.Followers {
 		m.updateCurrent(ls.issuanceLog.tree.N)
 	}
 	var n int
-	for _, m := range ls.c.CosignerMirrors {
+	for _, m := range set.Cosigners {
 		if m.updateCurrent(ls.issuanceLog.tree.N) {
 			n++
 		}
@@ -189,20 +203,20 @@ func (ls *Logs) updateCurrentMirrors() (current int) {
 	return n
 }
 
-// cosign submits s to every current mirror, and returns the cosignatures on
-// s.subtrees, in order, by the first mirror to finish.
+// cosign submits s to every current mirror in set.Cosigners, and returns the
+// cosignatures on s.subtrees, in order, by the first mirror to finish.
 //
 // The other submissions carry on regardless of ctx, each subject to
 // mirrorTimeout, so the other mirrors have a chance to be current for the next
 // sequencing.
-func (ls *Logs) cosign(ctx context.Context, s *submission) ([]SubtreeSignature, error) {
+func (ls *Logs) cosign(ctx context.Context, set *MirrorSet, s *submission) ([]SubtreeSignature, error) {
 	type result struct {
 		sigs []SubtreeSignature
 		err  error
 	}
-	results := make(chan result, len(ls.c.CosignerMirrors))
+	results := make(chan result, len(set.Cosigners))
 	var started int
-	for _, m := range ls.c.CosignerMirrors {
+	for _, m := range set.Cosigners {
 		if !m.claim(s.oldSize) {
 			continue
 		}

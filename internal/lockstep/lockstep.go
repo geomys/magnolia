@@ -15,6 +15,7 @@ import (
 	mathrand "math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,19 +46,18 @@ type Config struct {
 	// orphaned if the pool fails signing.
 	StagingReplicas []Backend
 
-	// CosignerMirrors are the mirrors whose subtree cosignatures go in
-	// standalone certificates. Each pool is submitted to all up-to-date
-	// mirrors, and its subtrees are cosigned by the first mirror to finish.
-	//
-	// If no mirror is up-to-date, sequencing is skipped, waiting for
-	// synchronization.
-	CosignerMirrors []*Mirror
+	// Mirrors are the mirrors of the issuance log, until they are replaced
+	// with [Logs.SetMirrors]. If nil, there are no mirrors.
+	Mirrors *MirrorSet
 
-	// FollowerMirrors are mirrors that are only meant to be kept up to date,
-	// not to be used for cosignatures, such as the CA's own. The sequencer
-	// never submits to them or waits for them, but only marks them as behind
-	// when the issuance log grows.
-	FollowerMirrors []*Mirror
+	// MirrorCosignature is whether the subtrees of every pool are cosigned
+	// by one of the cosigner mirrors. It must be set if Mirrors has
+	// cosigners.
+	//
+	// If it is set and no cosigner mirror is up-to-date, or there are none,
+	// sequencing is skipped, waiting for synchronization or for
+	// [Logs.SetMirrors].
+	MirrorCosignature bool
 
 	// SubtreesSigned, if not nil, is called once for each non-empty sequenced
 	// pool, with the subtree(s) covering the new entries.
@@ -78,12 +78,23 @@ func (c *Config) validate() error {
 	if len(c.IssuanceVerifiers) == 0 || len(c.EvidenceVerifiers) == 0 {
 		return errors.New("logs must have at least one verifier")
 	}
+	return c.validateMirrors(c.Mirrors)
+}
+
+// validateMirrors checks that s can be the mirrors of the issuance log.
+func (c *Config) validateMirrors(s *MirrorSet) error {
+	if s == nil {
+		return nil
+	}
+	if len(s.Cosigners) > 0 && !c.MirrorCosignature {
+		return errors.New("there are cosigner mirrors, but MirrorCosignature is not set")
+	}
 	// Subtree signatures are told apart by the name of their cosigner.
 	names := make(map[string]bool)
 	for _, v := range c.IssuanceVerifiers {
 		names[v.Name()] = true
 	}
-	for _, m := range c.CosignerMirrors {
+	for _, m := range s.Cosigners {
 		name := m.c.Verifier().Name()
 		if names[name] {
 			return fmt.Errorf("mirror %q has the name of another cosigner", name)
@@ -95,6 +106,9 @@ func (c *Config) validate() error {
 
 type Logs struct {
 	c Config
+
+	// mirrors is the current set of mirrors. It is never nil.
+	mirrors atomic.Pointer[MirrorSet]
 
 	// issuanceLog and evidenceLog are owned by sequencePool.
 	issuanceLog tlogState
@@ -189,7 +203,7 @@ func CreateLogs(ctx context.Context, config Config, first *PendingLogEntry) erro
 	if err := checkLeaf(first); err != nil {
 		return err
 	}
-	config.CosignerMirrors, config.FollowerMirrors = nil, nil
+	config.Mirrors, config.MirrorCosignature = nil, false
 	ls, _, err := LoadLogs(ctx, config)
 	if err != nil {
 		return fmt.Errorf("couldn't load created logs: %w", err)
@@ -343,7 +357,7 @@ func LoadLogs(ctx context.Context, config Config) (logs *Logs, size int64, err e
 		"evidence", config.EvidenceOrigin,
 		"size", ic.N)
 
-	return &Logs{
+	ls := &Logs{
 		c: config,
 		issuanceLog: tlogState{
 			tree:      ic.Tree,
@@ -355,7 +369,27 @@ func LoadLogs(ctx context.Context, config Config) (logs *Logs, size int64, err e
 		},
 		poolGate:    make(chan struct{}, 1),
 		currentPool: newPool(),
-	}, ic.N, nil
+	}
+	if config.Mirrors == nil {
+		config.Mirrors = &MirrorSet{}
+	}
+	ls.mirrors.Store(config.Mirrors)
+	return ls, ic.N, nil
+}
+
+// SetMirrors replaces the mirrors of the issuance log. The pools that are
+// sequenced after SetMirrors returns use s, which must not be modified.
+//
+// A [Mirror] that is also in the previous set keeps its state.
+func (ls *Logs) SetMirrors(s *MirrorSet) error {
+	if s == nil {
+		return errors.New("missing mirror set")
+	}
+	if err := ls.c.validateMirrors(s); err != nil {
+		return err
+	}
+	ls.mirrors.Store(s)
+	return nil
 }
 
 func openCheckpoint(origin string, verifiers []*torchwood.CosignatureVerifier, b []byte) (torchwood.Checkpoint, error) {
@@ -499,8 +533,10 @@ type SignedSubtree struct {
 	Start, End int64
 	Hash       tlog.Hash
 	// Signatures are one for each of [Config.IssuanceVerifiers], in order,
-	// followed by one from one of [Config.CosignerMirrors], if there are any.
+	// followed by one from Mirrors.Cosigners, if [Config.MirrorCosignature] is set.
 	Signatures []SubtreeSignature
+	// Mirrors are the mirrors the pool of the subtree was sequenced with.
+	Mirrors *MirrorSet
 }
 
 const maxLeafSize = 65535
@@ -611,7 +647,8 @@ var errFatal = errors.New("fatal sequencing error")
 func (ls *Logs) sequence(ctx context.Context) error {
 	// If all mirrors are behind, leave the pool where it is.
 	// Hopefully they will be synchronized before one of the future rounds.
-	allMirrorsAreBehind := ls.updateCurrentMirrors() == 0 && len(ls.c.CosignerMirrors) > 0
+	mirrors := ls.mirrors.Load()
+	allMirrorsAreBehind := ls.updateCurrentMirrors(mirrors) == 0 && ls.c.MirrorCosignature
 
 	ls.poolMu.Lock()
 	p := ls.currentPool
@@ -628,10 +665,10 @@ func (ls *Logs) sequence(ctx context.Context) error {
 		testingOnlyPoolSwapped()
 	}
 
-	return ls.sequencePool(ctx, p)
+	return ls.sequencePool(ctx, p, mirrors)
 }
 
-func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error) {
+func (ls *Logs) sequencePool(ctx context.Context, p *pool, mirrors *MirrorSet) (err acmeerrors.Error) {
 	if ls.issuanceLog.tree.N != ls.evidenceLog.tree.N {
 		return acmeerrors.Internal("%w: issuance and evidence log tree sizes do not match: %d != %d", errFatal, ls.issuanceLog.tree.N, ls.evidenceLog.tree.N)
 	}
@@ -850,7 +887,8 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 			return acmeerrors.Internal("%w: couldn't verify issuance subtree signatures from signer: %w", errFatal, err)
 		}
 		signedSubtrees = append(signedSubtrees, &SignedSubtree{
-			Start: st.Start, End: st.End, Hash: st.Hash, Signatures: subtreeSignatures[i]})
+			Start: st.Start, End: st.End, Hash: st.Hash, Signatures: subtreeSignatures[i],
+			Mirrors: mirrors})
 	}
 
 	// At this point the pool is fully serialized: new entries were persisted to
@@ -892,7 +930,7 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 		}
 	}
 
-	if len(ls.c.CosignerMirrors) > 0 && len(p.pendingLeaves) > 0 {
+	if ls.c.MirrorCosignature && len(p.pendingLeaves) > 0 {
 		leaves := make([][]byte, len(p.pendingLeaves))
 		for i, e := range p.pendingLeaves {
 			leaves[i] = e.IssuanceLeaf
@@ -901,7 +939,7 @@ func (ls *Logs) sequencePool(ctx context.Context, p *pool) (err acmeerrors.Error
 		if err != nil {
 			return acmeerrors.Internal("couldn't prepare entries for the mirrors: %w", err)
 		}
-		sigs, err := ls.cosign(ctx, &submission{
+		sigs, err := ls.cosign(ctx, mirrors, &submission{
 			oldSize: oldSize, newSize: newSize,
 			checkpoint: issuanceCheckpoint, proof: proofs[0],
 			packages: packages, subtrees: issuanceSubtrees,

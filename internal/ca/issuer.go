@@ -38,10 +38,7 @@ type Issuer struct {
 	period     time.Duration
 	caID       mtc.TrustAnchorID
 	lint       *lint.Linter
-
-	// lintCAs and lintMirrors are the cosigners of the standalone
-	// certificates, for the post-issuance lint.
-	lintCAs, lintMirrors []lint.Cosigner
+	verifiers  []*torchwood.CosignatureVerifier
 }
 
 type IssuerConfig struct {
@@ -66,6 +63,8 @@ type IssuerConfig struct {
 	// The issuance log verifiers and cosigner mirrors must be ML-DSA
 	// cosigners. The verifiers must include the CA cosigner (with a name
 	// such as "oid/1.3.6.1.4.1.66252.1").
+	//
+	// The mirrors can be replaced with [Issuer.SetMirrors].
 	Logs lockstep.Config
 
 	// SequencingPeriod is how often [Issuer.RunSequencer] sequences the logs.
@@ -101,6 +100,33 @@ func newIssuer(c *IssuerConfig) (*Issuer, error) {
 	if c.Logs.SubtreesSigned != nil {
 		return nil, errors.New("Logs.SubtreesSigned must be nil, it's set by the Issuer")
 	}
+	if !slices.ContainsFunc(c.Logs.IssuanceVerifiers, func(v *torchwood.CosignatureVerifier) bool {
+		return v.Name() == oidPrefix+caID.String()
+	}) {
+		return nil, fmt.Errorf("issuance log verifiers must include the CA cosigner %q", oidPrefix+caID.String())
+	}
+	if c.Logs.Mirrors == nil {
+		c.Logs.Mirrors = &lockstep.MirrorSet{}
+	}
+	if _, _, err := lintCosigners(c.Logs.IssuanceVerifiers, c.Logs.Mirrors); err != nil {
+		return nil, err
+	}
+	linter, err := lint.New()
+	if err != nil {
+		return nil, err
+	}
+	return &Issuer{
+		logger:     c.Logs.Logger,
+		backend:    c.Logs.Backend,
+		readPrefix: readPrefix,
+		period:     c.SequencingPeriod,
+		caID:       caID,
+		lint:       linter,
+		verifiers:  c.Logs.IssuanceVerifiers,
+	}, nil
+}
+
+func lintCosigners(verifiers []*torchwood.CosignatureVerifier, mirrors *lockstep.MirrorSet) (cas, cosigners []lint.Cosigner, err error) {
 	seen := make(map[mtc.TrustAnchorID]bool)
 	lintCosigner := func(v *torchwood.CosignatureVerifier, kind string) (lint.Cosigner, error) {
 		id, err := cosignerID(v.Name())
@@ -117,40 +143,33 @@ func newIssuer(c *IssuerConfig) (*Issuer, error) {
 		}
 		return lint.Cosigner{ID: id, Key: key}, nil
 	}
-	var lintCAs, lintMirrors []lint.Cosigner
-	for _, v := range c.Logs.IssuanceVerifiers {
+	for _, v := range verifiers {
 		cs, err := lintCosigner(v, "issuance log verifier")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		lintCAs = append(lintCAs, cs)
+		cas = append(cas, cs)
 	}
-	for _, m := range c.Logs.CosignerMirrors {
+	for _, m := range mirrors.Cosigners {
 		cs, err := lintCosigner(m.Client().Verifier(), "cosigner mirror")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		lintMirrors = append(lintMirrors, cs)
+		cosigners = append(cosigners, cs)
 	}
-	if !slices.ContainsFunc(c.Logs.IssuanceVerifiers, func(v *torchwood.CosignatureVerifier) bool {
-		return v.Name() == oidPrefix+caID.String()
-	}) {
-		return nil, fmt.Errorf("issuance log verifiers must include the CA cosigner %q", oidPrefix+caID.String())
+	return cas, cosigners, nil
+}
+
+// SetMirrors replaces the mirrors of the issuance log, from the next pool.
+// See [lockstep.Logs.SetMirrors].
+func (iss *Issuer) SetMirrors(mirrors *lockstep.MirrorSet) error {
+	if mirrors == nil {
+		return errors.New("missing mirror set")
 	}
-	linter, err := lint.New()
-	if err != nil {
-		return nil, err
+	if _, _, err := lintCosigners(iss.verifiers, mirrors); err != nil {
+		return err
 	}
-	return &Issuer{
-		logger:      c.Logs.Logger,
-		backend:     c.Logs.Backend,
-		readPrefix:  readPrefix,
-		period:      c.SequencingPeriod,
-		caID:        caID,
-		lint:        linter,
-		lintCAs:     lintCAs,
-		lintMirrors: lintMirrors,
-	}, nil
+	return iss.logs.SetMirrors(mirrors)
 }
 
 // CreateIssuer creates the logs of a new Issuer. The issuance log starts with a
@@ -252,7 +271,11 @@ func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []s
 	if err != nil {
 		return 0, acmeerrors.Internal("couldn't assemble certificate: %w", err)
 	}
-	if err := iss.lint.Standalone(cert, iss.lintCAs, iss.lintMirrors); err != nil {
+	cas, mirrors, err := lintCosigners(iss.verifiers, se.Subtree.Mirrors)
+	if err != nil {
+		return 0, acmeerrors.Internal("couldn't get the cosigners of the pool: %w", err)
+	}
+	if err := iss.lint.Standalone(cert, cas, mirrors); err != nil {
 		// TODO: increment a metric, and trigger a page alert.
 		iss.logger.ErrorContext(ctx, "post-issuance lint failed", "index", se.Index, "err", err)
 		return 0, acmeerrors.Internal("post-issuance lint failed: %w", err)
