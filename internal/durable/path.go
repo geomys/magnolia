@@ -86,6 +86,12 @@ func WriteFile(name string, data []byte, perm os.FileMode) (err error) {
 // CreateFile is like [WriteFile], but it fails with an error matching
 // [fs.ErrExist] if the file already exists.
 func CreateFile(name string, data []byte, perm os.FileMode) (err error) {
+	// The temporary file can't be created in a read-only directory, but we
+	// still want to return EEXIST for an existing file.
+	if _, err := os.Lstat(name); err == nil {
+		return &os.PathError{Op: "durablecreate", Path: name, Err: syscall.EEXIST}
+	}
+
 	parent, err := os.OpenFile(filepath.Dir(name), os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return &os.PathError{Op: "durablecreate", Path: name, Err: err}
