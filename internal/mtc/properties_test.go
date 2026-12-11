@@ -42,3 +42,29 @@ func TestStandaloneProperties(t *testing.T) {
 		t.Error("StandaloneProperties accepted a zero CA ID")
 	}
 }
+
+func TestLandmarkProperties(t *testing.T) {
+	caID := MustParseTrustAnchorID("66252.1")
+
+	// trust_anchor_id 66252.1.1.1.300, trust_anchor_groups 66252.1.2.1.{300-}.
+	want := "0022" +
+		"0000" + "0008" + "84854c01" + "01" + "01" + "822c" +
+		"0001" + "0012" + "0010" + "0f" + "84854c84854c" + "0101" + "0202" + "0101" + "822c80"
+	got, err := LandmarkProperties(caID, 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(got); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+
+	if _, err := LandmarkProperties(TrustAnchorID{}, 1); err == nil {
+		t.Error("LandmarkProperties accepted a zero CA ID")
+	}
+	if _, err := LandmarkProperties(caID, -1); err == nil {
+		t.Error("LandmarkProperties accepted a negative landmark")
+	}
+	if _, err := LandmarkProperties(caID, 1<<31); err == nil {
+		t.Error("LandmarkProperties accepted a landmark that is not a component")
+	}
+}

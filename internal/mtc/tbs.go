@@ -21,13 +21,16 @@ import (
 	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
+// ValidityPeriod is the validity period of every certificate.
+const ValidityPeriod = 160 * time.Hour
+
 const (
 	// backdate is how much notBefore precedes the issuance time.
 	backdate = time.Hour
 
 	// beforeAfterDelta is notAfter - notBefore.
-	// The Validity Period counts both ends, so it is exactly 160 hours.
-	beforeAfterDelta = 160*time.Hour - time.Second
+	// X.509 validity counts both ends, so it is exactly [ValidityPeriod].
+	beforeAfterDelta = ValidityPeriod - time.Second
 )
 
 // A Template is the input to [TBSCertificate].
