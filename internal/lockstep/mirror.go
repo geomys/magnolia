@@ -140,7 +140,8 @@ func (m *Mirror) release(size int64) {
 }
 
 // mirrorTimeout is how long a submission to a single mirror can take.
-const mirrorTimeout = 3 * time.Second
+// It has to leave time for the rest of the sequencing within [sequenceTimeout].
+const mirrorTimeout = 10 * time.Second
 
 // A submission brings a mirror from one tree of the issuance log to the next,
 // and gets the mirror to cosign the subtrees covering the new entries.
