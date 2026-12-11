@@ -15,7 +15,8 @@ type page struct {
 	Exchange     string
 	ExchangeHost string
 
-	MTC    bool
+	// Got is the certificate that the connection got.
+	Got    string
 	Reason string
 
 	Version     string
@@ -37,14 +38,23 @@ type page struct {
 	Extensions   string
 
 	Classical certificateSummary
-	// Certificate is nil if the server has no Merkle Tree Certificate.
-	Certificate *certificateSummary
+	// Certificates are the Merkle Tree Certificates of the server, in order
+	// of preference.
+	Certificates []certificateSummary
+	// Pending is when the server tries to fetch a landmark-relative
+	// certificate next, or empty if it has them all.
+	Pending string
 }
 
 type certificateSummary struct {
 	Issuer   string
 	NotAfter string
 
+	// Format is "landmark-relative" or "standalone", and Sent is true if the
+	// connection got this certificate.
+	Format        string
+	Sent          bool
+	Size          int
 	URL           string
 	Exchanged     string
 	TrustAnchorID string
@@ -121,7 +131,7 @@ func (d *demo) handleHome(w http.ResponseWriter, r *http.Request) {
 
 	p := &page{
 		Exchange: d.exchangeURL,
-		MTC:      info.mtc,
+		Got:      "the classical certificate",
 		Reason:   info.reason,
 
 		Version:     tls.VersionName(r.TLS.Version),
@@ -154,17 +164,35 @@ func (d *demo) handleHome(w http.ResponseWriter, r *http.Request) {
 	for _, id := range info.trustAnchors {
 		p.TrustAnchors = append(p.TrustAnchors, idString(id))
 	}
-	if mtc := info.credentials.mtc; mtc != nil {
-		p.Certificate = &certificateSummary{
-			Issuer:        mtc.certificate.Leaf.Issuer.String(),
-			NotAfter:      formatTime(mtc.certificate.Leaf.NotAfter),
-			URL:           mtc.url,
-			Exchanged:     formatTime(mtc.exchanged),
-			TrustAnchorID: idString(mtc.id),
+	if info.certificate != nil {
+		p.Got = "the " + info.certificate.format() + " Merkle Tree Certificate"
+	}
+	now := time.Now()
+	exchanged := make(map[*mtcCertificate]time.Time)
+	for _, e := range info.credentials.exchanges {
+		exchanged[e.standalone] = e.at
+		if e.landmark != nil {
+			exchanged[e.landmark] = e.at
 		}
-		for _, pattern := range mtc.patterns {
-			p.Certificate.Groups = append(p.Certificate.Groups, patternString(pattern))
+	}
+	for _, m := range info.credentials.candidates(now) {
+		summary := certificateSummary{
+			Issuer:        m.certificate.Leaf.Issuer.String(),
+			NotAfter:      formatTime(m.certificate.Leaf.NotAfter),
+			Format:        m.format(),
+			Sent:          m == info.certificate,
+			Size:          len(m.certificate.Certificate[0]),
+			URL:           m.url,
+			Exchanged:     formatTime(exchanged[m]),
+			TrustAnchorID: idString(m.id),
 		}
+		for _, pattern := range m.patterns {
+			summary.Groups = append(summary.Groups, patternString(pattern))
+		}
+		p.Certificates = append(p.Certificates, summary)
+	}
+	if next, ok := info.credentials.nextLandmark(now); ok {
+		p.Pending = formatTime(next)
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -200,6 +228,11 @@ at <a href="https://{{.ExchangeHost}}/">{{.ExchangeHost}}</a>. It sends the
 Merkle Tree Certificate to clients that request it with the trust_anchors
 extension.
 
+<p>The Merkle Tree Certificate comes in two formats. Any client that trusts
+the CA can verify the standalone certificate. The landmark-relative
+certificate is much smaller, but only clients that have its landmark can
+verify it, so the server only sends it to the clients that signal it.
+
 <p>For an in-depth discussion of how to implement MTCs, see
 <a href="https://github.com/tlswg/tls-trust-anchor-ids/blob/main/certificate-agility.md">Certificate Agility for HTTP Servers</a>.
 
@@ -210,7 +243,7 @@ trusts only once it is enabled, following the
 
 <h2>This connection got</h2>
 
-<big>{{if .MTC}}the Merkle Tree Certificate{{else}}the classical certificate{{end}}</big>
+<big>{{.Got}}</big>
 
 <p>Because {{.Reason}}.
 
@@ -239,18 +272,28 @@ trusts only once it is enabled, following the
 <tr><th>User-Agent<td>{{.UserAgent}}
 </table>
 
-<h2>Merkle Tree Certificate</h2>
+<h2>Merkle Tree Certificates</h2>
 
-{{with .Certificate}}<table>
+<p>In order of preference.
+
+{{range .Certificates}}<p>{{.Format}}{{if .Sent}}, sent on this connection{{end}}
+
+<table>
 <tr><th>trust anchor ID<td>{{.TrustAnchorID}}
 <tr><th>trust anchor groups<td>{{range .Groups}}{{.}}<br>{{end}}
+<tr><th>size<td>{{.Size}} bytes
 <tr><th>issuer<td>{{.Issuer}}
 <tr><th>expires<td>{{.NotAfter}}
 <tr><th>exchanged<td>{{.Exchanged}}
 <tr><th>URL<td><a href="{{.URL}}">{{.URL}}</a>
 </table>
+
 {{else}}<p>The server has no Merkle Tree Certificate, because the last exchange
 failed.
+
+{{end}}{{if .Pending}}<p>The landmark-relative certificate of the latest exchange is not available
+yet. The server asks for it again at {{.Pending}}.
+
 {{end}}
 <h2>Classical certificate</h2>
 
