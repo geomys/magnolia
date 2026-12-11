@@ -495,6 +495,9 @@ func (r *tileReader) SaveTiles(tiles []tlog.Tile, data [][]byte) { r.saveTiles(t
 
 type pool struct {
 	pendingLeaves []*PendingLogEntry
+	// deadline is the earliest Deadline of pendingLeaves, or zero if none of
+	// them has one.
+	deadline time.Time
 
 	// done is closed when the pool has been sequenced and
 	// the results below are ready.
@@ -514,6 +517,14 @@ type pool struct {
 type PendingLogEntry struct {
 	IssuanceLeaf []byte
 	EvidenceLeaf []byte
+
+	// Deadline, if not zero, is the time by which the sequencing of the entry
+	// must start. If the entry is still pending after Deadline, the sequencer
+	// fails the pool of the entry. None of the entries of that pool are added
+	// to the logs, and their AddLeaf calls return an error.
+	//
+	// Sequencing takes at most [sequenceTimeout].
+	Deadline time.Time
 }
 
 func newPool() *pool { return &pool{done: make(chan struct{})} }
@@ -569,6 +580,9 @@ func (ls *Logs) AddLeaf(ctx context.Context, leaf *PendingLogEntry) (SequencedEn
 		err = ErrPoolFull
 	default:
 		p.pendingLeaves = append(p.pendingLeaves, leaf)
+		if !leaf.Deadline.IsZero() && (p.deadline.IsZero() || leaf.Deadline.Before(p.deadline)) {
+			p.deadline = leaf.Deadline
+		}
 	}
 	ls.poolMu.Unlock()
 	<-ls.poolGate
@@ -646,13 +660,16 @@ var errFatal = errors.New("fatal sequencing error")
 
 func (ls *Logs) sequence(ctx context.Context) error {
 	// If all mirrors are behind, leave the pool where it is.
-	// Hopefully they will be synchronized before one of the future rounds.
+	// Hopefully they will be synchronized before one of the future rounds,
+	// and before the pool expires.
 	mirrors := ls.mirrors.Load()
 	allMirrorsAreBehind := ls.updateCurrentMirrors(mirrors) == 0 && ls.c.MirrorCosignature
 
 	ls.poolMu.Lock()
 	p := ls.currentPool
-	if n := len(p.pendingLeaves); n > 0 && allMirrorsAreBehind {
+	n := len(p.pendingLeaves)
+	expired := !p.deadline.IsZero() && time.Now().After(p.deadline)
+	if n > 0 && allMirrorsAreBehind && !expired {
 		ls.poolMu.Unlock()
 		ls.c.Logger.WarnContext(ctx, "no mirror is current, pool not sequenced",
 			"tree_size", ls.issuanceLog.tree.N, "entries", n)
@@ -660,6 +677,17 @@ func (ls *Logs) sequence(ctx context.Context) error {
 	}
 	ls.currentPool = newPool()
 	ls.poolMu.Unlock()
+
+	// A pool expires even if a mirror is current. The checkpoint with an entry
+	// must be signed at most sequenceTimeout after the Deadline of the entry.
+	if expired {
+		p.err = acmeerrors.Internal("pool was not sequenced by the deadline of one of its entries, %v",
+			p.deadline.UTC().Format(time.RFC3339))
+		close(p.done)
+		ls.c.Logger.ErrorContext(ctx, "pool expired, not sequenced",
+			"tree_size", ls.issuanceLog.tree.N, "entries", n, "deadline", p.deadline)
+		return nil
+	}
 
 	if testingOnlyPoolSwapped != nil {
 		testingOnlyPoolSwapped()

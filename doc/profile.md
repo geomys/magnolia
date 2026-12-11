@@ -68,6 +68,12 @@ Apple's announced 7-day cap. Short-lived certificates need neither revocation
 (BRs §4.9.1.1) nor a CRL distribution point. Because of the backdate,
 a certificate is usable for about 159 hours after issuance.
 
+**Start of validity.** CQRP requires `notBefore` to be at most 24 hours before,
+and no later than, the CA cosigner signature on the first checkpoint with the
+entry (§2.4.3.2). An entry that is not sequenced within an hour of the issuance
+time fails instead of being logged, so `notBefore` is between one and about two
+hours before that signature.
+
 **Serial number.** The BRs require serial numbers to be non-sequential and to
 contain 64 bits of CSPRNG output. CQRP overrides this by requiring
 `serialNumber` to follow the MTC draft (§2.4.3.2). Only log 1 is ever used.

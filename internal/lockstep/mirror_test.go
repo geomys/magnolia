@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"geomys.org/magnolia/internal/lockstep"
 )
@@ -134,6 +136,75 @@ func TestMirrorWait(t *testing.T) {
 		}
 		tl.CheckLog(1)
 		tl.CheckMirror(m, 1)
+	})
+}
+
+// TestDeadline verifies that a pool fails, without anything being signed, if
+// one of its entries is still pending after its deadline, and that a pool that
+// waits for a mirror is sequenced if the mirror is synced before the deadline.
+func TestDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := newTestConfig(t)
+		m := config.addMirror("example.com/mirror")
+		tl := NewEmptyTestLogsWithConfig(t, config)
+		entry := func(seed uint64, deadline time.Duration) *lockstep.PendingLogEntry {
+			e := testEntry(seed)
+			e.Deadline = time.Now().Add(deadline)
+			return e
+		}
+		checkExpired := func(wait func() (lockstep.SequencedEntry, error)) {
+			t.Helper()
+			if _, err := wait(); err == nil || !strings.Contains(err.Error(), "deadline") {
+				t.Errorf("got error %v, expected a missed deadline", err)
+			}
+		}
+		checkIndex := func(wait func() (lockstep.SequencedEntry, error), index int64) {
+			t.Helper()
+			if se, err := wait(); err != nil {
+				t.Error(err)
+			} else if se.Index != index {
+				t.Errorf("got index %d, expected %d", se.Index, index)
+			}
+		}
+
+		// The pool fails after its earliest deadline, with all its entries.
+		waits := []func() (lockstep.SequencedEntry, error){
+			tl.submit(t, entry(1, 2*time.Hour), false),
+			tl.submit(t, entry(2, time.Hour), false),
+			addEntryExpectFailure(t, tl),
+		}
+		time.Sleep(time.Hour + time.Minute)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		for _, wait := range waits {
+			checkExpired(wait)
+		}
+		tl.CheckLog(0)
+
+		// Until its deadline, a pool waits for a mirror.
+		wait := tl.submit(t, entry(3, time.Hour), true)
+		time.Sleep(59 * time.Minute)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		tl.CheckLog(0)
+		tl.SyncMirror(m)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		checkIndex(wait, 0)
+		tl.CheckLog(1)
+
+		// A pool fails after its deadline even if a mirror is current.
+		wait = tl.submit(t, entry(4, time.Minute), false)
+		time.Sleep(2 * time.Minute)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		checkExpired(wait)
+		tl.CheckLog(1)
+		tl.CheckMirror(m, 1)
+		checkCurrent(t, m, 1)
+
+		// The next pool is sequenced.
+		wait = tl.submit(t, entry(5, time.Minute), true)
+		fatalIfErr(t, tl.Logs.Sequence(t.Context()))
+		checkIndex(wait, 1)
+		tl.CheckLog(2)
+		tl.CheckMirror(m, 2)
 	})
 }
 

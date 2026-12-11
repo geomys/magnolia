@@ -421,27 +421,30 @@ func TestFinalizeAbandoned(t *testing.T) {
 	})
 }
 
-// TestFinalizeOrderExpired verifies that if an entry waits to be sequenced for
-// longer than the lifetime of its order, the entry is issued anyway, although
-// the certificate can't be retrieved, and that issuance carries on after it.
+// TestFinalizeOrderExpired verifies that if an order expires while its entry
+// waits to be sequenced, the entry is issued anyway, although the certificate
+// can't be retrieved, and that issuance carries on after it.
 func TestFinalizeOrderExpired(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		config := newTestIssuerConfigIn(t, dir)
-		config.SequencingPeriod = 4 * time.Hour
+		// The sequencer runs 15 minutes after the first order expires.
+		config.SequencingPeriod = 3*time.Hour + 15*time.Minute
 		iss := startTestIssuer(t, config)
 		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
 		c := acmetest.NewClient(t, srv.Client(), directoryURL)
 		orderURL, finalizeURL := readyOrder(t, c, "example.org")
 		csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.org"}})
 
+		// The order is finalized half an hour before it expires.
+		time.Sleep(2*time.Hour + 30*time.Minute)
 		ctx, cancel := context.WithCancel(t.Context())
 		abandoned := abandonableFinalize(ctx, t, c, srv.Client(), finalizeURL, csr)
 		synctest.Wait()
 		cancel()
 		<-abandoned
 
-		time.Sleep(3*time.Hour + time.Minute)
+		time.Sleep(31 * time.Minute)
 		synctest.Wait()
 		resp := c.Do(&acmetest.Request{Method: "POST", URL: orderURL, Key: c.Key("account")})
 		if resp.StatusCode != 404 {
@@ -451,7 +454,7 @@ func TestFinalizeOrderExpired(t *testing.T) {
 			t.Errorf("found %d files for certificate 1 before it was sequenced", n)
 		}
 
-		time.Sleep(time.Hour)
+		time.Sleep(15 * time.Minute)
 		synctest.Wait()
 		if n := countCertFiles(t, dir, 1); n == 0 {
 			t.Errorf("certificate 1 was not written after its order expired")
@@ -461,6 +464,7 @@ func TestFinalizeOrderExpired(t *testing.T) {
 		// gets the certificate URL.
 		_, finalizeURL = readyOrder(t, c, "example.com")
 		csr = c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.com"}})
+		time.Sleep(2*time.Hour + 30*time.Minute)
 		resp = finalize(c, finalizeURL, csr)
 		if resp.StatusCode != 200 {
 			t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
@@ -469,6 +473,49 @@ func TestFinalizeOrderExpired(t *testing.T) {
 		certURL, _ := obj["certificate"].(string)
 		if index, _, _ := strings.Cut(path.Base(certURL), "-"); obj["status"] != "valid" || index != "2" {
 			t.Errorf("next order is %v with certificate URL %q, want valid with index 2", obj["status"], certURL)
+		}
+	})
+}
+
+// TestFinalizeDeadline verifies that if an entry waits to be sequenced for
+// more than an hour, the entry is not issued and its order becomes invalid,
+// and that issuance carries on after it.
+func TestFinalizeDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		config := newTestIssuerConfigIn(t, dir)
+		config.SequencingPeriod = 90 * time.Minute
+		iss := startTestIssuer(t, config)
+		srv := httptest.NewTestServer(t, newTestCAWithIssuer(t, iss))
+		c := acmetest.NewClient(t, srv.Client(), directoryURL)
+		orderURL, finalizeURL := readyOrder(t, c, "example.org")
+		csr := c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.org"}})
+
+		resp := finalize(c, finalizeURL, csr)
+		if resp.StatusCode != 500 || resp.Problem == nil ||
+			resp.Problem.Type != "urn:ietf:params:acme:error:serverInternal" {
+			t.Errorf("finalize: got %d %s, want a 500 serverInternal", resp.StatusCode, resp.Body)
+		}
+		if status, _ := orderStatus(t, c, orderURL); status != "invalid" {
+			t.Errorf("order is %v, want invalid", status)
+		}
+
+		// The next order is finalized half an hour before the sequencer runs.
+		// Its certificate has index 1, so the first entry is not in the log.
+		_, finalizeURL = readyOrder(t, c, "example.com")
+		csr = c.CSR(c.Key("cert"), &x509.CertificateRequest{DNSNames: []string{"example.com"}})
+		time.Sleep(time.Hour)
+		resp = finalize(c, finalizeURL, csr)
+		if resp.StatusCode != 200 {
+			t.Fatalf("finalize: %d %s", resp.StatusCode, resp.Body)
+		}
+		obj := resp.JSON.(map[string]any)
+		certURL, _ := obj["certificate"].(string)
+		if index, _, _ := strings.Cut(path.Base(certURL), "-"); obj["status"] != "valid" || index != "1" {
+			t.Errorf("next order is %v with certificate URL %q, want valid with index 1", obj["status"], certURL)
+		}
+		if n := countCertFiles(t, dir, 1); n != 1 {
+			t.Errorf("found %d files for certificate 1, want 1", n)
 		}
 	})
 }

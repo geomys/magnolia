@@ -38,8 +38,9 @@ const (
 )
 
 // testSequencingPeriod is long, since empty pools are sequenced too, and
-// scripts sleep for hours of fake time.
-const testSequencingPeriod = time.Hour
+// scripts sleep for hours of fake time. It is shorter than the hour an entry
+// can wait to be sequenced.
+const testSequencingPeriod = 50 * time.Minute
 
 // newTestIssuer creates and loads a new issuer, and runs its sequencer until
 // the end of the test. It also returns the issuer's configuration.

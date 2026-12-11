@@ -36,6 +36,10 @@ type readPathTest struct {
 	acme   *acmetest.Client
 	lint   func(der []byte) error // lints a standalone certificate
 
+	// The sequencer runs every period, counting from started.
+	period  time.Duration
+	started time.Time
+
 	caVerifier       *torchwood.CosignatureVerifier
 	evidenceVerifier *torchwood.CosignatureVerifier
 }
@@ -53,6 +57,7 @@ func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest
 	dir := t.TempDir()
 	config := newTestIssuerConfigIn(t, dir)
 	config.SequencingPeriod = period
+	started := time.Now()
 	iss := startTestIssuer(t, config)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -78,6 +83,7 @@ func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest
 	srv := httptest.NewTestServer(t, mux)
 	return &readPathTest{
 		t: t, dir: dir, rp: rp, client: srv.Client(),
+		period: period, started: started,
 		lint:             func(der []byte) error { return lintStandalone(t, config.Logs, der) },
 		caVerifier:       config.Logs.IssuanceVerifiers[0],
 		evidenceVerifier: config.Logs.EvidenceVerifiers[0],
@@ -85,9 +91,13 @@ func newReadPathTestWithPeriod(t *testing.T, period time.Duration) *readPathTest
 	}
 }
 
-// issue returns the certificate URL of a new certificate for names.
+// issue returns the certificate URL of a new certificate for names, once the
+// sequencer runs. It waits until a minute before that to create the order,
+// because an entry can't wait for more than an hour to be sequenced.
 func (rt *readPathTest) issue(names ...string) string {
 	rt.t.Helper()
+	untilSequencing := rt.period - time.Since(rt.started)%rt.period
+	time.Sleep(untilSequencing - time.Minute)
 	_, finalizeURL := readyOrder(rt.t, rt.acme, names...)
 	csr := rt.acme.CSR(rt.acme.Key("cert"), &x509.CertificateRequest{DNSNames: names})
 	resp := finalize(rt.acme, finalizeURL, csr)

@@ -222,6 +222,21 @@ func (iss *Issuer) RunSequencer(ctx context.Context) error {
 	return iss.logs.RunSequencer(ctx, iss.period)
 }
 
+// maxNotBeforeAge is how old the notBefore of an entry can be when its
+// sequencing starts. If an entry waits in the pool for longer, for example
+// because no cosigner mirror is current, it fails with the rest of its pool.
+//
+// The Chrome Quantum-resistant Root Program Policy, Section 2.4.3.2, requires
+// notBefore to be at most 24 hours before the CA cosigner signs the first
+// checkpoint with the entry.
+//
+// The limit is much lower, so that the validations of the order are recent
+// too. notBefore is an hour before the issuance time, and orders expire after
+// three hours, so the validations are about four hours old at most. The
+// Baseline Requirements, Section 3.2.2.8, allow eight hours between processing
+// a CAA record and issuing.
+const maxNotBeforeAge = 2 * time.Hour
+
 // uploadTimeout is the maximum time writing the file of a certificate can
 // take, once its entry is sequenced.
 const uploadTimeout = 5 * time.Second
@@ -251,7 +266,11 @@ func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []s
 		return 0, acmeerrors.New("rejectedIdentifier", 400, "couldn't build log entry: %w", err)
 	}
 
-	se, err := iss.logs.AddLeaf(ctx, &lockstep.PendingLogEntry{IssuanceLeaf: entry, EvidenceLeaf: evidence})
+	notBefore, notAfter := mtc.Validity(issuedAt)
+	se, err := iss.logs.AddLeaf(ctx, &lockstep.PendingLogEntry{
+		IssuanceLeaf: entry, EvidenceLeaf: evidence,
+		Deadline: notBefore.Add(maxNotBeforeAge),
+	})
 	if errors.Is(err, lockstep.ErrPoolFull) {
 		return 0, lockstep.ErrPoolFull
 	}
@@ -293,7 +312,6 @@ func (iss *Issuer) issue(ctx context.Context, pub crypto.PublicKey, dnsNames []s
 		return 0, acmeerrors.Internal("post-issuance lint failed: %w", err)
 	}
 
-	_, notAfter := mtc.Validity(issuedAt)
 	standalone, err := proof.BytesWithoutSignatures()
 	if err != nil {
 		return 0, acmeerrors.Internal("couldn't encode standalone proof: %w", err)
