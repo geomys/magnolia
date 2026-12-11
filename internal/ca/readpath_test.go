@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,8 +19,11 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmetest"
+	"geomys.org/magnolia/internal/landmark"
+	"geomys.org/magnolia/internal/lint"
 	"geomys.org/magnolia/internal/mtc"
 	"geomys.org/magnolia/internal/readpath"
+	"golang.org/x/crypto/cryptobyte"
 )
 
 // readPathTest is a CA and the read path of its issuer, served by the same
@@ -434,4 +439,261 @@ func TestReadPathHealth(t *testing.T) {
 			t.Errorf("issuance checkpoint as the evidence checkpoint: got %v", err)
 		}
 	})
+}
+
+// lintLandmark lints a landmark-relative certificate of the landmark of s
+// with the given number. It computes the hashes of the landmark subtrees from
+// the tiles of the issuance log, and checks the tiles against the checkpoint
+// of the log.
+func (rt *readPathTest) lintLandmark(der []byte, s landmark.Sequence, number int64) error {
+	rt.t.Helper()
+	tree, _ := rt.checkpoint()
+	tiles, err := torchwood.NewTileFS(os.DirFS(filepath.Join(rt.dir, "issuance")))
+	if err != nil {
+		rt.t.Fatal(err)
+	}
+	hashes := torchwood.TileHashReaderWithContext(rt.t.Context(), tree, tiles)
+
+	i := slices.IndexFunc(s, func(l landmark.Landmark) bool { return l.Number == number })
+	if i < 0 || i == len(s)-1 {
+		rt.t.Fatalf("landmark %d or the one before it is not in the sequence", number)
+	}
+	leftStart, mid, err := torchwood.CoverInterval(s[i+1].TreeSize, s[i].TreeSize)
+	if err != nil {
+		rt.t.Fatal(err)
+	}
+	subtrees := [2]lint.Subtree{{Start: leftStart, End: mid}, {Start: mid, End: s[i].TreeSize}}
+	for j := range subtrees {
+		subtrees[j].Hash, err = torchwood.SubtreeHash(subtrees[j].Start, subtrees[j].End, hashes)
+		if err != nil {
+			rt.t.Fatal(err)
+		}
+	}
+	linter, err := lint.New()
+	if err != nil {
+		rt.t.Fatal(err)
+	}
+	return linter.Landmark(der, subtrees)
+}
+
+func TestReadPathLandmark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newReadPathTest(t)
+		first := rt.issue("first.example")
+
+		// The standalone certificate links to the landmark-relative one.
+		resp, body := rt.get(200, first)
+		standalone, err := x509.ParseCertificate(decodeChain(t, body, "CERTIFICATE")[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstLandmark := link(resp, "acme-optional-alternate")
+		if firstLandmark != first+"/landmark" {
+			t.Fatalf("acme-optional-alternate link is %q", firstLandmark)
+		}
+
+		// Until a landmark covers the certificate, the response is a 202.
+		// Its Retry-After is the next time that is five minutes into an hour.
+		// The landmarker runs at the start of the hour, and its run might not
+		// be over in the first five minutes.
+		hour := time.Now().Truncate(time.Hour).Add(2 * time.Hour)
+		for _, tt := range []struct{ at, want time.Duration }{
+			{-time.Minute, 5 * time.Minute},
+			{0, 5 * time.Minute},
+			{time.Minute, 5 * time.Minute},
+			{5*time.Minute - time.Second, 5 * time.Minute},
+			{5 * time.Minute, 65 * time.Minute},
+			{6 * time.Minute, 65 * time.Minute},
+		} {
+			time.Sleep(time.Until(hour.Add(tt.at)))
+			resp, body = rt.get(202, firstLandmark)
+			seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+			if err != nil {
+				t.Fatalf("Retry-After is %q", resp.Header.Get("Retry-After"))
+			}
+			retry := time.Now().Add(time.Duration(seconds) * time.Second)
+			if want := hour.Add(tt.want); retry.Before(want) || retry.After(want.Add(time.Second)) {
+				t.Errorf("%v into the hour: Retry-After is at %v, want %v", tt.at, retry, want)
+			}
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("202 Cache-Control is %q", cc)
+		}
+		if len(body) != 0 {
+			t.Errorf("202 body is %q", body)
+		}
+		resp, _ = rt.do("POST", firstLandmark, "Content-Type", "application/jose+json")
+		if resp.StatusCode != 202 || resp.Header.Get("Replay-Nonce") == "" || resp.Header.Get("Retry-After") == "" {
+			t.Errorf("POST: got %d, Replay-Nonce %q, Retry-After %q", resp.StatusCode,
+				resp.Header.Get("Replay-Nonce"), resp.Header.Get("Retry-After"))
+		}
+
+		// The first landmark covers the null entry and the certificate, and
+		// expires after the certificate.
+		s, _ := rt.allocate()
+		if len(s) != 2 || s[0].Number != 1 || s[0].TreeSize != 2 {
+			t.Fatalf("landmarks are %+v", s)
+		}
+		if s[0].Expiry.Before(standalone.NotAfter) {
+			t.Errorf("landmark expires at %v, before the certificate at %v", s[0].Expiry, standalone.NotAfter)
+		}
+		if max := time.Now().Add(mtc.ValidityPeriod); s[0].Expiry.After(max) {
+			t.Errorf("landmark expires at %v, after %v", s[0].Expiry, max)
+		}
+
+		// The landmarks file is served as it is.
+		resp, body = rt.get(200, testReadPrefix+"/log/1/landmarks")
+		if ct := resp.Header.Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+			t.Errorf("landmarks Content-Type is %q", ct)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("landmarks Cache-Control is %q", cc)
+		}
+		if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Error("landmarks: missing Access-Control-Allow-Origin")
+		}
+		if !bytes.Equal(body, rt.readFile("landmarks")) || !bytes.Equal(body, s.Bytes()) {
+			t.Errorf("landmarks are %q, the file is %q, and the sequence is %q", body, rt.readFile("landmarks"), s.Bytes())
+		}
+
+		// The landmark-relative certificate has the TBSCertificate of the
+		// standalone one, and no cosignatures.
+		resp, body = rt.get(200, firstLandmark)
+		if ct := resp.Header.Get("Content-Type"); ct != "application/pem-certificate-chain" {
+			t.Errorf("Content-Type is %q", ct)
+		}
+		if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("Cache-Control is %q", cc)
+		}
+		if link(resp, "index") != directoryURL {
+			t.Errorf("missing index link: %q", resp.Header.Values("Link"))
+		}
+		if l := link(resp, "acme-optional-alternate"); l != "" {
+			t.Errorf("landmark-relative certificate has an alternate: %q", l)
+		}
+		der := decodeChain(t, body, "CERTIFICATE")[0]
+		if err := rt.lintLandmark(der, s, 1); err != nil {
+			t.Error(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(cert.RawTBSCertificate, standalone.RawTBSCertificate) {
+			t.Error("the TBSCertificate is not the one of the standalone certificate")
+		}
+		if len(der) >= len(standalone.Raw) {
+			t.Errorf("landmark-relative certificate is %d bytes, and the standalone one %d", len(der), len(standalone.Raw))
+		}
+
+		// POST-as-GET works like GET.
+		resp, postBody := rt.do("POST", firstLandmark, "Content-Type", "application/jose+json")
+		if resp.StatusCode != 200 || !bytes.Equal(postBody, body) {
+			t.Errorf("POST: got %d and a different body than GET", resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("POST Cache-Control is %q", cc)
+		}
+		if resp.Header.Get("Replay-Nonce") == "" {
+			t.Error("POST response has no Replay-Nonce")
+		}
+
+		// The properties name the landmark.
+		caID := mtc.MustParseTrustAnchorID(testCAID)
+		resp, body = rt.get(200, firstLandmark, "Accept", "application/pem-certificate-chain-with-properties")
+		if ct := resp.Header.Get("Content-Type"); ct != "application/pem-certificate-chain-with-properties" {
+			t.Errorf("Content-Type is %q", ct)
+		}
+		blocks := decodeChain(t, body, "CERTIFICATE PROPERTIES", "CERTIFICATE")
+		if want, _ := mtc.LandmarkProperties(caID, 1); !bytes.Equal(blocks[0], want) {
+			t.Errorf("properties are %x, want %x", blocks[0], want)
+		}
+		if !bytes.Equal(blocks[1], der) {
+			t.Error("certificate with properties doesn't match")
+		}
+
+		// A run of the landmarker with no new entries changes nothing.
+		if again, _ := rt.allocate(); !bytes.Equal(again.Bytes(), s.Bytes()) {
+			t.Errorf("landmarks changed from %q to %q with no new entries", s.Bytes(), again.Bytes())
+		}
+
+		// The next landmark covers the certificates since the first, with two
+		// subtrees. The certificates of the first landmark don't change.
+		var urls []string
+		for _, name := range []string{"a.example", "b.example", "c.example", "d.example", "e.example"} {
+			u := rt.issue(name) + "/landmark"
+			rt.get(202, u)
+			urls = append(urls, u)
+		}
+		s, _ = rt.allocate()
+		if len(s) != 3 || s[0].Number != 2 || s[0].TreeSize != 7 || s[1].Number != 1 {
+			t.Fatalf("landmarks are %+v", s)
+		}
+		ends := make(map[uint64]bool)
+		for _, u := range urls {
+			_, body := rt.get(200, u, "Accept", "application/pem-certificate-chain-with-properties")
+			blocks := decodeChain(t, body, "CERTIFICATE PROPERTIES", "CERTIFICATE")
+			if want, _ := mtc.LandmarkProperties(caID, 2); !bytes.Equal(blocks[0], want) {
+				t.Errorf("%s: properties are %x, want %x", u, blocks[0], want)
+			}
+			if err := rt.lintLandmark(blocks[1], s, 2); err != nil {
+				t.Errorf("%s: %v", u, err)
+			}
+			ends[proofEnd(t, blocks[1])] = true
+		}
+		if len(ends) != 2 {
+			t.Errorf("the certificates of landmark 2 are in the subtrees that end at %v, want two subtrees", ends)
+		}
+		_, body = rt.get(200, firstLandmark)
+		if !bytes.Equal(decodeChain(t, body, "CERTIFICATE")[0], der) {
+			t.Error("the certificate of the first landmark changed")
+		}
+
+		// Other tokens and indexes don't exist, with or without a landmark.
+		date := cert.NotAfter.UTC().Format(time.DateOnly)
+		prefix := testReadPrefix + "/certificate/1/" + date
+		for _, u := range []string{
+			prefix + "/1-AAAAAAAA/landmark",
+			prefix + "/9-AAAAAAAA/landmark",
+			firstLandmark + "/",
+			firstLandmark + "/landmark",
+			strings.Replace(firstLandmark, date, "2000-01-01", 1),
+		} {
+			resp, body := rt.do("GET", u)
+			if resp.StatusCode != 404 {
+				t.Errorf("GET %s: got %d %s, want 404", u, resp.StatusCode, body)
+			}
+		}
+
+		// Once a landmark is not in the file anymore, its certificates
+		// expired, and they are not served.
+		rt.writeFile("landmarks", []byte("2\n7 "+strconv.FormatInt(s[0].Expiry.Unix(), 10)+"\n"))
+		rt.get(404, firstLandmark)
+		rt.get(404, urls[0])
+		rt.get(200, first)
+
+		// Without the file, the landmarks of the log are lost. The read path
+		// reports an error, and doesn't answer as if the log had no landmarks.
+		if err := os.Remove(filepath.Join(rt.dir, "landmarks")); err != nil {
+			t.Fatal(err)
+		}
+		rt.get(500, firstLandmark)
+		rt.get(404, testReadPrefix+"/log/1/landmarks")
+		rt.get(200, first)
+	})
+}
+
+// proofEnd returns the end of the subtree of the MTCProof of a certificate.
+func proofEnd(t *testing.T, der []byte) uint64 {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cryptobyte.String(cert.Signature)
+	var start, end uint64
+	if !s.Skip(2) || !s.ReadUint48(&start) || !s.ReadUint48(&end) {
+		t.Fatal("malformed MTCProof")
+	}
+	return end
 }

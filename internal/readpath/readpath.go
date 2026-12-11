@@ -1,5 +1,6 @@
 // Package readpath implements the read path of an issuer: an HTTP handler that
-// serves its logs and certificates from the files written by magnolia-ca.
+// serves its logs and certificates from the files written by magnolia-ca and
+// magnolia-landmarker.
 //
 // The URLs and the files they are served from are described in doc/urls.md.
 package readpath
@@ -22,6 +23,7 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmeerrors"
+	"geomys.org/magnolia/internal/landmark"
 	"geomys.org/magnolia/internal/mtc"
 	"geomys.org/magnolia/internal/nonce"
 	"github.com/prometheus/client_golang/prometheus"
@@ -29,6 +31,7 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 	"golang.org/x/crypto/cryptobyte/asn1"
 	"golang.org/x/mod/sumdb/note"
+	"golang.org/x/mod/sumdb/tlog"
 )
 
 type Config struct {
@@ -230,9 +233,16 @@ func (rp *ReadPath) Handler() http.Handler {
 		rp.file("application/octet-stream", cacheImmutable, false, func(r *http.Request) string {
 			return "subtrees/" + r.PathValue("path")
 		})))
+	mux.Handle("GET "+prefix+"/log/1/landmarks", rp.instrument("issuance", "landmarks",
+		rp.file("text/plain; charset=utf-8", cacheNever, false, func(*http.Request) string {
+			return "landmarks"
+		})))
 	certificate := rp.instrument("issuance", "certificate", http.HandlerFunc(rp.serveCertificate))
 	mux.Handle("GET "+prefix+"/certificate/1/{date}/{id}", certificate)
 	mux.Handle("POST "+prefix+"/certificate/1/{date}/{id}", certificate)
+	landmarkCertificate := rp.instrument("issuance", "landmark", http.HandlerFunc(rp.serveLandmark))
+	mux.Handle("GET "+prefix+"/certificate/1/{date}/{id}/landmark", landmarkCertificate)
+	mux.Handle("POST "+prefix+"/certificate/1/{date}/{id}/landmark", landmarkCertificate)
 	return mux
 }
 
@@ -305,50 +315,15 @@ func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 		cacheControl = cacheNever
 	}
 
-	date := r.PathValue("date")
-	day, perr := time.Parse(time.DateOnly, date)
-	if perr != nil || day.Format(time.DateOnly) != date {
-		writeError(w, errCertificateNotFound)
-		return
-	}
-	// <date> is the notAfter UTC date of the certificate, so the certificate
-	// expired by the end of it. Expired certificates are not served, whether
-	// or not their files are still there.
-	if !time.Now().Before(day.AddDate(0, 0, 1)) {
-		writeError(w, errCertificateNotFound)
-		return
-	}
-
-	// <index> is e.g. 1234567-ABCDEFGH in a URL.
-	indexString, token, _ := strings.Cut(r.PathValue("id"), "-")
-	index, perr := strconv.ParseInt(indexString, 10, 64)
-	if perr != nil || index <= 0 || index >= 1<<48 || strconv.FormatInt(index, 10) != indexString {
-		writeError(w, errCertificateNotFound)
-		return
-	}
-	if len(token) != 8 || strings.ContainsFunc(token, func(r rune) bool {
-		return (r < 'A' || r > 'Z') && (r < '2' || r > '7')
-	}) {
-		writeError(w, errCertificateNotFound)
-		return
-	}
-
-	// The on-disk name is e.g. x001/x234/567-ABCDEFGH.
-	file, err := rp.readFile("certs/" + date + "/" + indexPath(index) + "-" + token)
+	_, tbs, standalone, err := rp.readCertificate(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 
-	// The file is the TBSCertificate followed by the MTCProof up to the
-	// signatures field, which is the subtrees file.
-	s := cryptobyte.String(file)
-	var tbs cryptobyte.String
-	if !s.ReadASN1Element(&tbs, asn1.SEQUENCE) {
-		writeError(w, acmeerrors.Internal("malformed certificate file"))
-		return
-	}
-	standalone := []byte(s)
+	// The certificate file has the proof up to the signatures field, and the
+	// subtrees file has the signatures.
+	s := cryptobyte.String(standalone)
 	var start, end uint64
 	if !s.Skip(2) || !s.ReadUint48(&start) || !s.ReadUint48(&end) {
 		writeError(w, acmeerrors.Internal("malformed certificate file"))
@@ -364,11 +339,203 @@ func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, acmeerrors.Internal("couldn't assemble certificate: %w", cerr))
 		return
 	}
+
+	// The landmark-relative certificate is at the same URL with /landmark
+	// appended, see doc/urls.md.
+	w.Header().Add("Link", `<`+rp.prefix.String()+`/certificate/1/`+r.PathValue("date")+`/`+r.PathValue("id")+`/landmark>;rel="acme-optional-alternate"`)
+	rp.writeCertificate(w, r, cacheControl, cert, func() ([]byte, error) {
+		return mtc.StandaloneProperties(rp.caID)
+	})
+}
+
+// landmarkInterval and landmarkMargin control when to expect the next landmark
+// to be allocated. The landmarker runs at the start of every landmarkInterval.
+// landmarkMargin is how long a run can take to write the file, including a late
+// start. They match the timer of magnolia-landmarker.
+const (
+	landmarkInterval = time.Hour
+	landmarkMargin   = 5 * time.Minute
+)
+
+// serveLandmark serves a landmark-relative certificate, as an optional
+// alternate of the standalone certificate, specified in
+// draft-ietf-plants-merkle-tree-certs-09, Section 9.1.
+//
+// It responds with a 202 until a landmark covers the certificate.
+func (rp *ReadPath) serveLandmark(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Link", `<`+rp.directory+`>;rel="index"`)
+	cacheControl := cacheImmutable
+	if r.Method == http.MethodPost {
+		w.Header().Set("Replay-Nonce", rp.nonces.Mint())
+		cacheControl = cacheNever
+	}
+
+	index, tbs, _, err := rp.readCertificate(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	// Every issuer has a landmarks file, even before its first landmark, so
+	// a missing file is an error.
+	landmarks, lerr := landmark.Read(rp.files)
+	if lerr != nil {
+		writeError(w, acmeerrors.Internal("couldn't read landmarks: %w", lerr))
+		return
+	}
+	if index >= landmarks.TreeSize() {
+		// The landmarker runs at the start of every landmarkInterval, and can
+		// take up to landmarkMargin to write the file. If now is within the
+		// margin, the run of this interval might not be over, so the client
+		// retries at the end of the margin. Otherwise, the client retries at
+		// the end of the margin of the next interval.
+		now := time.Now()
+		next := now.Add(-landmarkMargin).Truncate(landmarkInterval).Add(landmarkInterval + landmarkMargin)
+		w.Header().Set("Retry-After", strconv.Itoa(int(next.Sub(now)/time.Second)+1))
+		w.Header().Set("Cache-Control", cacheNever)
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	l, start, end, ok := landmarks.Subtree(index)
+	if !ok {
+		// The landmark is not in the file anymore, so it expired, and the
+		// certificate must have expired before it.
+		writeError(w, errCertificateNotFound)
+		return
+	}
+	inclusion, perr := torchwood.ProveRecordInSubtree(start, end, index, tileHashes{rp.files, l.TreeSize})
+	if perr != nil {
+		writeError(w, acmeerrors.Internal("couldn't prove inclusion in landmark %d: %w", l.Number, perr))
+		return
+	}
+	proof, perr := (&mtc.Proof{Start: start, End: end, InclusionProof: inclusion}).Bytes()
+	if perr != nil {
+		writeError(w, acmeerrors.Internal("couldn't encode landmark proof: %w", perr))
+		return
+	}
+	cert, cerr := mtc.Certificate(tbs, proof)
+	if cerr != nil {
+		writeError(w, acmeerrors.Internal("couldn't assemble certificate: %w", cerr))
+		return
+	}
+	rp.writeCertificate(w, r, cacheControl, cert, func() ([]byte, error) {
+		return mtc.LandmarkProperties(rp.caID, l.Number)
+	})
+}
+
+// tileHashes is a [tlog.HashReader] for the tree of the issuance log at size,
+// which must be the size of a checkpoint. It reads the hashes from the tiles
+// of the log, and does not check them against a checkpoint.
+type tileHashes struct {
+	files fs.FS
+	size  int64
+}
+
+func (th tileHashes) ReadHashes(indexes []int64) ([]tlog.Hash, error) {
+	tiles := make(map[tlog.Tile][]byte)
+	hashes := make([]tlog.Hash, 0, len(indexes))
+	for _, index := range indexes {
+		t := tlog.TileForIndex(torchwood.TileHeight, index)
+		t.W = torchwood.TileWidth
+		data, ok := tiles[t]
+		if !ok {
+			var err error
+			data, err = th.readTile(t)
+			if err != nil {
+				return nil, err
+			}
+			tiles[t] = data
+		}
+		t.W = len(data) / tlog.HashSize
+		h, err := tlog.HashFromTile(t, data, index)
+		if err != nil {
+			return nil, err
+		}
+		hashes = append(hashes, h)
+	}
+	return hashes, nil
+}
+
+// readTile reads the full tile t. If the tile is not full yet, it reads the
+// partial tile of the tree of th.size. The CA wrote that partial tile with
+// the checkpoint of that size, and magnolia-prune only removes it once there
+// is a full tile.
+func (th tileHashes) readTile(t tlog.Tile) ([]byte, error) {
+	data, err := fs.ReadFile(th.files, "issuance/"+torchwood.TilePath(t))
+	if errors.Is(err, fs.ErrNotExist) {
+		// A hash at level TileHeight * t.L covers 2^(TileHeight * t.L)
+		// entries, so the tree of th.size has th.size >> (TileHeight * t.L)
+		// of them. The tile starts at hash t.N * TileWidth of that level.
+		w := th.size>>(torchwood.TileHeight*t.L) - t.N*torchwood.TileWidth
+		if w <= 0 || w >= torchwood.TileWidth {
+			return nil, err
+		}
+		t.W = int(w)
+		data, err = fs.ReadFile(th.files, "issuance/"+torchwood.TilePath(t))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != t.W*tlog.HashSize {
+		return nil, fmt.Errorf("tile %s is %d bytes", torchwood.TilePath(t), len(data))
+	}
+	return data, nil
+}
+
+// readCertificate reads the file of the certificate at the <date> and <id> of
+// a certificate URL. It returns the index of the certificate, its
+// TBSCertificate, and the MTCProof of its standalone certificate up to the
+// signatures field.
+func (rp *ReadPath) readCertificate(r *http.Request) (index int64, tbs, standalone []byte, err acmeerrors.Error) {
+	date := r.PathValue("date")
+	day, perr := time.Parse(time.DateOnly, date)
+	if perr != nil || day.Format(time.DateOnly) != date {
+		return 0, nil, nil, errCertificateNotFound
+	}
+	// <date> is the notAfter UTC date of the certificate, so the certificate
+	// expired by the end of it. Expired certificates are not served, whether
+	// or not their files are still there.
+	if !time.Now().Before(day.AddDate(0, 0, 1)) {
+		return 0, nil, nil, errCertificateNotFound
+	}
+
+	// <index> is e.g. 1234567-ABCDEFGH in a URL.
+	indexString, token, _ := strings.Cut(r.PathValue("id"), "-")
+	index, perr = strconv.ParseInt(indexString, 10, 64)
+	if perr != nil || index <= 0 || index >= 1<<48 || strconv.FormatInt(index, 10) != indexString {
+		return 0, nil, nil, errCertificateNotFound
+	}
+	if len(token) != 8 || strings.ContainsFunc(token, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '2' || r > '7')
+	}) {
+		return 0, nil, nil, errCertificateNotFound
+	}
+
+	// The on-disk name is e.g. x001/x234/567-ABCDEFGH.
+	file, err := rp.readFile("certs/" + date + "/" + indexPath(index) + "-" + token)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+
+	// The file is the TBSCertificate followed by the MTCProof of the
+	// standalone certificate up to the signatures field.
+	s := cryptobyte.String(file)
+	var t cryptobyte.String
+	if !s.ReadASN1Element(&t, asn1.SEQUENCE) {
+		return 0, nil, nil, acmeerrors.Internal("malformed certificate file")
+	}
+	return index, t, s, nil
+}
+
+// writeCertificate writes a response with the certificate cert, and with the
+// result of properties if the request accepts certificate properties.
+func (rp *ReadPath) writeCertificate(w http.ResponseWriter, r *http.Request, cacheControl string, cert []byte, properties func() ([]byte, error)) {
 	body := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
 
 	contentType := chainType
 	if acceptsProperties(r) {
-		properties, err := mtc.StandaloneProperties(rp.caID)
+		properties, err := properties()
 		if err != nil {
 			writeError(w, acmeerrors.Internal("couldn't encode certificate properties: %w", err))
 			return

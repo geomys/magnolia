@@ -65,6 +65,6 @@ split into groups of three digits.
 | `evidence/1/checkpoint`                         | `evidence/checkpoint` |
 | `evidence/1/tile/...`                           | `evidence/tile/...` |
 
-[mtc-tlog]: https://c2sp.org/mtc-tlog@v0.1.0
+[mtc-tlog]: https://c2sp.org/mtc-tlog@v0.2.0
 [RFC 9925]: https://www.rfc-editor.org/info/rfc9925
 [C2SP/C2SP#397]: https://github.com/C2SP/C2SP/issues/397

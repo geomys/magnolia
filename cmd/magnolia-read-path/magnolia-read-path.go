@@ -1,6 +1,6 @@
 // Command magnolia-read-path runs the read path of an MTC CA: it serves the
-// logs and the certificates from the files written by magnolia-ca.
-// See doc/urls.md.
+// logs and the certificates from the files written by magnolia-ca and
+// magnolia-landmarker. See doc/urls.md.
 //
 // It reads the magnolia-ca config file (specified with -c, by default
 // magnolia-ca.yaml), the keys are documented in the [caconfig.Config] type.
