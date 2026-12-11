@@ -626,6 +626,8 @@ func TestHome(t *testing.T) {
 	ex.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	for _, want := range []string{
 		"curl -L --data-binary @fullchain.pem \\\n    https://example.com/exchange",
+		"curl -L -D - --data-binary @fullchain.pem \\\n    -H \"Accept: application/pem-certificate-chain-with-properties\" \\\n    https://example.com/exchange",
+		"acme-optional-alternate",
 		`<form id="form">`,
 	} {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {

@@ -176,6 +176,11 @@ trusts only once it is enabled, following the
 
 <p><a id="url"></a>
 <pre id="certificate"></pre>
+
+<p id="landmark" hidden>The landmark-relative certificate will be at
+<a id="landmark-url"></a> once a landmark covers the certificate, on
+the next hour. It is much smaller, but requires clients aware of the
+landmark.
 </div>
 
 <script>
@@ -207,6 +212,11 @@ document.getElementById("form").addEventListener("submit", async (e) => {
 		status.textContent = "";
 		url.href = url.textContent = res.url;
 		document.getElementById("certificate").textContent = text;
+		// The certificate links to its landmark-relative version.
+		const alternate = /<([^>]*)>\s*;\s*rel="?acme-optional-alternate"?/.exec(res.headers.get("Link") || "");
+		const landmarkURL = document.getElementById("landmark-url");
+		if (alternate) landmarkURL.href = landmarkURL.textContent = new URL(alternate[1], res.url).href;
+		document.getElementById("landmark").hidden = !alternate;
 		result.hidden = false;
 	} catch (err) {
 		status.textContent = "Error: " + err.message;
@@ -221,7 +231,7 @@ document.getElementById("form").addEventListener("submit", async (e) => {
 
 <p>To get the certificate along with its properties:
 
-<pre>curl -L --data-binary @fullchain.pem \
+<pre>curl -L -D - --data-binary @fullchain.pem \
     -H "Accept: application/pem-certificate-chain-with-properties" \
     https://{{.Host}}/exchange</pre>
 

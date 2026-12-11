@@ -308,6 +308,7 @@ const (
 // resource of RFC 8555, Section 7.4.2.
 func (rp *ReadPath) serveCertificate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Expose-Headers", "Link, Retry-After")
 	w.Header().Set("Link", `<`+rp.directory+`>;rel="index"`)
 	cacheControl := cacheImmutable
 	if r.Method == http.MethodPost {
@@ -364,6 +365,7 @@ const (
 // It responds with a 202 until a landmark covers the certificate.
 func (rp *ReadPath) serveLandmark(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Expose-Headers", "Link, Retry-After")
 	w.Header().Set("Link", `<`+rp.directory+`>;rel="index"`)
 	cacheControl := cacheImmutable
 	if r.Method == http.MethodPost {

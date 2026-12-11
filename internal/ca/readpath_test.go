@@ -491,6 +491,9 @@ func TestReadPathLandmark(t *testing.T) {
 		if firstLandmark != first+"/landmark" {
 			t.Fatalf("acme-optional-alternate link is %q", firstLandmark)
 		}
+		if got := resp.Header.Get("Access-Control-Expose-Headers"); got != "Link, Retry-After" {
+			t.Errorf("standalone Access-Control-Expose-Headers is %q", got)
+		}
 
 		// Until a landmark covers the certificate, the response is a 202.
 		// Its Retry-After is the next time that is five minutes into an hour.
@@ -507,6 +510,9 @@ func TestReadPathLandmark(t *testing.T) {
 		} {
 			time.Sleep(time.Until(hour.Add(tt.at)))
 			resp, body = rt.get(202, firstLandmark)
+			if got := resp.Header.Get("Access-Control-Expose-Headers"); got != "Link, Retry-After" {
+				t.Errorf("202 Access-Control-Expose-Headers is %q", got)
+			}
 			seconds, err := strconv.Atoi(resp.Header.Get("Retry-After"))
 			if err != nil {
 				t.Fatalf("Retry-After is %q", resp.Header.Get("Retry-After"))

@@ -4,7 +4,8 @@
 // A PEM certificate chain is POSTed to /exchange. If it leads to one of the
 // roots of the other CA and its first certificate is valid, a certificate for
 // the public key and the identifiers of that certificate is requested from the
-// CA, over ACME, and the response redirects to it.
+// CA, over ACME, and the response redirects to it. The CA serves the standalone
+// certificate there, with a link to the landmark-relative one.
 //
 // The CA validates nothing: the submitted certificate is the only evidence
 // that the identifiers were validated, which can be as long ago as it was
