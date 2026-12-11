@@ -18,6 +18,7 @@ import (
 
 	"filippo.io/torchwood"
 	"geomys.org/magnolia/internal/acmeerrors"
+	"geomys.org/magnolia/internal/landmark"
 	"geomys.org/magnolia/internal/lint"
 	"geomys.org/magnolia/internal/lockstep"
 	"geomys.org/magnolia/internal/mtc"
@@ -175,15 +176,26 @@ func (iss *Issuer) SetMirrors(mirrors *lockstep.MirrorSet) error {
 // CreateIssuer creates the logs of a new Issuer. The issuance log starts with a
 // null entry, so that no certificate has index 0, and the evidence log starts
 // with the placeholder "null". See [lockstep.CreateLogs].
+//
+// It also creates the landmarks file of the issuance log, with landmark zero
+// alone. See the [landmark] package.
 func CreateIssuer(ctx context.Context, config IssuerConfig) error {
 	if _, err := newIssuer(&config); err != nil {
 		return err
 	}
-	return lockstep.CreateLogs(ctx, config.Logs, &lockstep.PendingLogEntry{
+	if err := lockstep.CreateLogs(ctx, config.Logs, &lockstep.PendingLogEntry{
 		IssuanceLeaf: mtc.NullLogEntry(),
 		EvidenceLeaf: []byte("null"),
-	})
+	}); err != nil {
+		return err
+	}
+	if err := config.Logs.Backend.Upload(ctx, "landmarks", landmark.New().Bytes(), optsLandmarks); err != nil {
+		return fmt.Errorf("couldn't create landmarks: %w", err)
+	}
+	return nil
 }
+
+var optsLandmarks = &lockstep.UploadOptions{ContentType: "text/plain; charset=utf-8"}
 
 // LoadIssuer loads an Issuer created with [CreateIssuer].
 func LoadIssuer(ctx context.Context, config IssuerConfig) (*Issuer, error) {

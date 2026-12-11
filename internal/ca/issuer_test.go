@@ -327,6 +327,31 @@ func TestCreateIssuer(t *testing.T) {
 	if _, err := ca.LoadIssuer(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}
+
+	// The issuance log starts with no landmarks but landmark zero.
+	b, err := config.Logs.Backend.Fetch(t.Context(), "landmarks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "0\n0 0\n" {
+		t.Errorf("landmarks are %q", b)
+	}
+
+	// Creating the issuer again fails, and leaves the landmarks alone.
+	landmarks := []byte("1\n2 1800000000\n0 0\n")
+	if err := config.Logs.Backend.Upload(t.Context(), "landmarks", landmarks, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ca.CreateIssuer(t.Context(), config); !errors.Is(err, lockstep.ErrLogExists) {
+		t.Errorf("creating the issuer again: %v", err)
+	}
+	b, err = config.Logs.Backend.Fetch(t.Context(), "landmarks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b, landmarks) {
+		t.Errorf("landmarks are %q after creating the issuer again", b)
+	}
 }
 
 // TestLoadIssuerEmptyLog checks that an issuer whose logs were not created
