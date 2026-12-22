@@ -83,6 +83,21 @@ func definitions(h *ht.Hetrix) {
 		Target:  "https://uptime.geomys.org/witness/add-checkpoint/witness.navigli.sunlight.geomys.org+a3e00fe2+BNy/co4C1Hn1p+INwJrfUlgz7W55dSZReusH/GhUhJ/G",
 		Keyword: "witness signature valid",
 	})
+	he.StagingWebsite(ht.Website{
+		Name:    "witness.navigli.sunlight.geomys.org mirror submission",
+		Target:  "https://uptime.geomys.org/mirror/check/oid/1.3.6.1.4.1.66252.128.0+48393f19",
+		Keyword: "mirror signatures valid",
+	})
+	he.StagingWebsite(ht.Website{
+		Name:    "witness.loreto.sunlight.geomys.org add-checkpoint",
+		Target:  "https://uptime.geomys.org/witness/add-checkpoint/witness.loreto.sunlight.geomys.org+1dfe2dc3",
+		Keyword: "witness signature valid",
+	})
+	he.StagingWebsite(ht.Website{
+		Name:    "mirror.exp.magnolia-ca.dev mirror submission",
+		Target:  "https://uptime.geomys.org/mirror/check/oid/1.3.6.1.4.1.66252.99999.3+d2982f98",
+		Keyword: "mirror signatures valid",
+	})
 
 	he.ProdWebsite(ht.Website{
 		Name:     "witness-golf.sunlight.geomys.org",
