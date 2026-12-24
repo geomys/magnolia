@@ -34,26 +34,28 @@ func definitions(h *ht.Hetrix) {
 			!slices.Contains(m.ContactLists, "CT staging")
 	})
 
-	status := h.StatusPage(ht.StatusPage{Name: "Geomys Trust and Transparency Services"})
+	geomys := h.StatusPage(ht.StatusPage{Name: "Geomys Trust and Transparency Services"})
+	magnolia := h.StatusPage(ht.StatusPage{Name: "Magnolia CA"})
 
+	website := func(m ht.Website, pages []*ht.StatusPageRef) {
+		if strings.HasPrefix(m.Target, "https://uptime.geomys.org/") {
+			m.AlertAfter = 5 * time.Minute
+			m.TriggeringLocations = 5
+		}
+		m.Public = len(pages) > 0
+		ref := h.Website(m)
+		for _, page := range pages {
+			page.Add(ref)
+		}
+	}
 	he := hetrixEnv{
-		ProdWebsite: func(m ht.Website) {
+		ProdWebsite: func(m ht.Website, pages ...*ht.StatusPageRef) {
 			m.ContactList = "CT log"
-			m.Public = true
-			if strings.HasPrefix(m.Target, "https://uptime.geomys.org/") {
-				m.AlertAfter = 5 * time.Minute
-				m.TriggeringLocations = 5
-			}
-			ref := h.Website(m)
-			status.Add(ref)
+			website(m, pages)
 		},
-		StagingWebsite: func(m ht.Website) {
+		StagingWebsite: func(m ht.Website, pages ...*ht.StatusPageRef) {
 			m.ContactList = "CT staging"
-			if strings.HasPrefix(m.Target, "https://uptime.geomys.org/") {
-				m.AlertAfter = 5 * time.Minute
-				m.TriggeringLocations = 5
-			}
-			h.Website(m)
+			website(m, pages)
 		},
 		Cron: func(m ht.Cron) {
 			m.ContactList = "CT staging"
@@ -61,8 +63,8 @@ func definitions(h *ht.Hetrix) {
 		},
 	}
 
-	node(he, "tuscolo", "navigli")
-	node(he, "trastevere", "loreto")
+	node(he, geomys, "tuscolo", "navigli")
+	node(he, geomys, "trastevere", "loreto")
 
 	// Prometheus paging: the keyword is present only while Prometheus answers
 	// and no severity=page alert is firing.
@@ -76,7 +78,7 @@ func definitions(h *ht.Hetrix) {
 		Name:     "endpoint_uptime_24h.csv",
 		Target:   "https://uptime.geomys.org/ct/24h/geomys.org",
 		Category: "General",
-	})
+	}, geomys)
 
 	he.StagingWebsite(ht.Website{
 		Name:    "witness.navigli.sunlight.geomys.org add-checkpoint",
@@ -103,28 +105,63 @@ func definitions(h *ht.Hetrix) {
 		Name:     "witness-golf.sunlight.geomys.org",
 		Target:   "https://witness-golf.sunlight.geomys.org/health",
 		Category: "Witness",
-	})
+	}, geomys)
 	he.ProdWebsite(ht.Website{
 		Name:     "witness-golf.sunlight.geomys.org add-checkpoint",
 		Target:   "https://uptime.geomys.org/witness/add-checkpoint/witness-golf.sunlight.geomys.org+285a8d9f",
 		Keyword:  "witness signature valid",
 		Category: "Witness",
-	})
+	}, geomys)
+	// TODO: switch to ProdWebsite.
+	he.StagingWebsite(ht.Website{
+		Name:     "witness.sunlight.geomys.org",
+		Target:   "https://witness.sunlight.geomys.org/health",
+		Category: "Witness",
+	}, geomys)
+	// TODO: switch to ProdWebsite.
+	he.StagingWebsite(ht.Website{
+		Name:     "witness.sunlight.geomys.org add-checkpoint",
+		Target:   "https://uptime.geomys.org/witness/add-checkpoint/witness.sunlight.geomys.org+7c818224",
+		Keyword:  "witness signature valid",
+		Category: "Witness",
+	}, geomys)
+
+	// TODO: switch to ProdWebsite.
+	he.StagingWebsite(ht.Website{
+		Name:   "mirror.mtc.magnolia-ca.eu",
+		Target: "https://mirror.mtc.magnolia-ca.eu/health",
+	}, magnolia)
+	// TODO: switch to ProdWebsite.
+	he.StagingWebsite(ht.Website{
+		Name:    "mirror.mtc.magnolia-ca.eu mirror submission",
+		Target:  "https://uptime.geomys.org/mirror/check/oid/1.3.6.1.4.1.66252.100+7c8a7b2a",
+		Keyword: "mirror signatures valid",
+	}, magnolia)
+	// The checkpoint of the uptime.geomys.org test log. /health covers all the
+	// logs and witnesses of the host, not only the mirror.
+	// TODO: switch to ProdWebsite.
+	he.StagingWebsite(ht.Website{
+		Name:    "mirror-100.mtc.magnolia-ca.eu",
+		Target:  "https://mirror-100.mtc.magnolia-ca.eu/b32fbdc6f164bb966e2bbdb0c72f24adf6afc5f95f749d049e066b73c6b0ad3e/checkpoint",
+		Keyword: "oid/1.3.6.1.4.1.66252.100",
+	}, magnolia)
 }
 
+// hetrixEnv declares monitors. Alerts from ProdWebsite page, and alerts from
+// StagingWebsite don't. A website is public if it is listed on any status page.
 type hetrixEnv struct {
-	ProdWebsite    func(ht.Website)
-	StagingWebsite func(ht.Website)
+	ProdWebsite    func(m ht.Website, pages ...*ht.StatusPageRef)
+	StagingWebsite func(m ht.Website, pages ...*ht.StatusPageRef)
 	Cron           func(ht.Cron)
 }
 
-func node(h hetrixEnv, prod, staging string) {
+func node(h hetrixEnv, page *ht.StatusPageRef, prod, staging string) {
 	// Trastevere's network is too unstable to page prod in < 3 minutes.
 	if prod == "trastevere" {
 		prodWebsite := h.ProdWebsite
-		h.ProdWebsite = func(m ht.Website) {
+		h.ProdWebsite = func(m ht.Website, pages ...*ht.StatusPageRef) {
 			m.AlertAfter = 3 * time.Minute
-			prodWebsite(m)
+			prodWebsite(m, pages...)
 		}
 	}
 
@@ -132,12 +169,12 @@ func node(h hetrixEnv, prod, staging string) {
 		Name:     prod + ".sunlight.geomys.org",
 		Target:   "https://" + prod + ".sunlight.geomys.org/health",
 		Category: cases.Title(language.English).String(prod),
-	})
+	}, page)
 	h.ProdWebsite(ht.Website{
 		Name:     prod + ".skylight.geomys.org",
 		Target:   "https://" + prod + ".skylight.geomys.org/health",
 		Category: cases.Title(language.English).String(prod),
-	})
+	}, page)
 	h.StagingWebsite(ht.Website{
 		Name:   staging + ".sunlight.geomys.org",
 		Target: "https://" + staging + ".sunlight.geomys.org/health",
@@ -148,7 +185,7 @@ func node(h hetrixEnv, prod, staging string) {
 		Target:   "https://" + prod + ".skylight.geomys.org/logs.json",
 		Keyword:  "Geomys",
 		Category: cases.Title(language.English).String(prod),
-	})
+	}, page)
 
 	h.Cron(ht.Cron{
 		Name: prod + " partial-aftersun",
@@ -176,7 +213,7 @@ func node(h hetrixEnv, prod, staging string) {
 				prod + shard + ".sunlight.geomys.org",
 			Keyword:  "SCT verified and included",
 			Category: cases.Title(language.English).String(prod) + " shards",
-		})
+		}, page)
 
 		h.StagingWebsite(ht.Website{
 			Name: staging + shard + ".sunlight.geomys.org",
