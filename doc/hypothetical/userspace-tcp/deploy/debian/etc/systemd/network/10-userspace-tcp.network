@@ -1,0 +1,6 @@
+# systemd-networkd: leave the card alone, whatever later files match.
+[Match]
+Name=card0
+
+[Link]
+Unmanaged=yes

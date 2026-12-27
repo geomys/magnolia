@@ -1,0 +1,35 @@
+[Unit]
+Description=TLS service on a userspace TCP/IP stack
+BindsTo=userspace-tcp-lockdown.service
+After=userspace-tcp-lockdown.service
+
+[Service]
+NetworkNamespacePath=/run/netns/card
+ExecStart=/usr/local/bin/serverd -if card0 -addr 192.0.2.10/24 -gw 192.0.2.1 -cert ${CREDENTIALS_DIRECTORY}/cert.pem -key ${CREDENTIALS_DIRECTORY}/key.pem
+LoadCredential=cert.pem:/etc/userspace-tcp/cert.pem
+LoadCredential=key.pem:/etc/userspace-tcp/key.pem
+Restart=always
+RestartSec=1
+
+DynamicUser=yes
+# CAP_NET_RAW opens the packet socket, CAP_NET_ADMIN brings the link up.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+RestrictAddressFamilies=AF_PACKET
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+
+[Install]
+WantedBy=multi-user.target

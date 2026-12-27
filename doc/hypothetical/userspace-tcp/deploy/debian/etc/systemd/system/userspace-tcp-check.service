@@ -1,0 +1,10 @@
+[Unit]
+Description=Check that the kernel's IP code has seen nothing from card0
+# Point this at whatever sends your alerts:
+#OnFailure=
+
+[Service]
+Type=oneshot
+NetworkNamespacePath=/run/netns/card
+ExecStart=/usr/local/sbin/check.sh
+DynamicUser=yes
