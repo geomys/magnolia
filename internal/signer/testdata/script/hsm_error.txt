@@ -1,0 +1,9 @@
+# An HSM error doesn't affect the heads. The client can ask again.
+update issuance=5 -> ok
+fail hsm
+checkpoint ca issuance -> error
+checkpoint ca issuance -> ok
+fail hsm
+subtree ca issuance 0 4 -> error
+subtree ca issuance 0 4 -> ok
+update issuance=6 -> ok

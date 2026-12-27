@@ -1,0 +1,22 @@
+# Two logs that are updated in lockstep, and then signed.
+update issuance=0 evidence=0 -> ok
+checkpoint ca issuance -> ok
+checkpoint evidence evidence -> ok
+
+update issuance=3 evidence=3 -> ok
+checkpoint ca issuance -> ok
+checkpoint evidence evidence -> ok
+subtree ca issuance 0 2 -> ok
+subtree ca issuance 2 3 -> ok
+
+update issuance=8 evidence=8 -> ok
+checkpoint ca issuance -> ok
+checkpoint evidence evidence -> ok
+subtree ca issuance 0 8 -> ok
+subtree ca issuance 3 4 -> ok
+subtree ca issuance 4 8 -> ok
+heads issuance=8 evidence=8
+
+# The same trees can be submitted again.
+update issuance=8 evidence=8 -> ok
+checkpoint ca issuance -> ok

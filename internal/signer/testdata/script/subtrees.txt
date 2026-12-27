@@ -1,0 +1,30 @@
+# Only the subtrees of the current head can be signed.
+subtree ca issuance 0 1 -> not-found
+update issuance=8 -> ok
+subtree ca issuance 0 8 -> ok
+subtree ca issuance 0 5 -> ok
+subtree ca issuance 4 7 -> ok
+subtree ca issuance 7 8 -> ok
+subtree ca issuance 0 8 ~3 -> inconsistent
+subtree ca issuance 4 8 ~7 -> inconsistent
+subtree ca issuance 0 2 ~3 -> inconsistent
+subtree ca issuance 4 8 bad-hash -> inconsistent
+subtree ca issuance 4 8 bad-proof -> inconsistent
+subtree ca issuance 4 8 extra-proof -> inconsistent
+subtree ca issuance 4 8 no-proof -> inconsistent
+
+# These are not subtrees, or are not in the tree.
+subtree ca issuance 1 3 -> inconsistent
+subtree ca issuance 8 9 -> inconsistent
+subtree ca issuance 5 4 -> inconsistent
+
+# Ed25519 keys can't sign subtrees.
+subtree ed25519 issuance 0 8 -> error
+checkpoint ed25519 issuance -> ok
+
+# The proof is valid, but the tree is not the head.
+update issuance=12 -> ok
+subtree ca issuance 0 8 of=8 -> conflict
+subtree ca issuance 0 8 of=16 -> conflict
+subtree ca issuance 0 8 of=12~10 -> conflict
+subtree ca issuance 0 8 of=12 -> ok

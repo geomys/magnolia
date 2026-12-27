@@ -1,0 +1,20 @@
+# The power is cut before the commit is durable.
+update issuance=5 evidence=5 -> ok
+checkpoint ca issuance -> ok
+cut-before 1 sync db
+update issuance=8 evidence=8 -> error
+power-cut 0
+heads issuance=5 evidence=5
+
+# Nothing was signed, so the logs can take a different path.
+update issuance=9~6 evidence=9~6 -> ok
+checkpoint ca issuance -> ok
+
+# The power is cut after the commit is durable, but before the response. The
+# client finds out from the heads.
+cut-after 3 sync journal
+update issuance=10~6 evidence=10~6
+power-cut 0
+heads issuance=10~6 evidence=10~6
+checkpoint ca issuance -> ok
+checkpoint evidence evidence -> ok

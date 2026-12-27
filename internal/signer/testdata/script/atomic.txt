@@ -1,0 +1,17 @@
+# If any of the logs in a batch can't be updated, none are.
+update issuance=5 evidence=5 -> ok
+update issuance=8 evidence=8~3 -> inconsistent
+heads issuance=5 evidence=5
+update issuance=8~3 evidence=8 -> inconsistent
+heads issuance=5 evidence=5
+update issuance=8 evidence=4..8 -> conflict
+heads issuance=5 evidence=5
+checkpoint ca issuance -> ok
+checkpoint evidence evidence -> ok
+
+# A log can be in a batch more than once. The updates apply in order.
+update issuance=6 issuance=8 -> ok
+heads issuance=8 evidence=5
+update issuance=10 issuance=12~9 -> inconsistent
+update issuance=10 issuance=8..12~8 -> conflict
+heads issuance=8 evidence=5

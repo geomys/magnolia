@@ -1,0 +1,19 @@
+# If the last fsync of a commit fails, the new head is in the page cache, but it
+# might not be on disk, and later fsyncs report success anyway.
+update issuance=5 -> ok
+checkpoint ca issuance -> ok
+fail 3 sync journal
+update issuance=8 -> error
+
+# The signer stops, because it doesn't know what the head is.
+checkpoint ca issuance -> error
+update issuance=5..8 -> error
+
+# A new signer process reads the new head from the page cache. It must make it
+# durable before signing it, or a power cut would bring back the old head.
+restart
+heads issuance=8
+checkpoint ca issuance -> ok
+power-cut 0
+heads issuance=8
+update issuance=9~6 -> inconsistent

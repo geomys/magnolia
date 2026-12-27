@@ -1,0 +1,11 @@
+# A key can only sign the log it's for, even if the trees are the same.
+update issuance=5 evidence=5 -> ok
+checkpoint evidence evidence 5 -> ok
+checkpoint evidence issuance 5 -> forbidden
+subtree evidence evidence 4 5 -> ok
+subtree evidence issuance 4 5 -> forbidden
+checkpoint evidence unknown -> forbidden
+checkpoint ca issuance 5 -> ok
+checkpoint ca evidence 5 -> ok
+restart
+checkpoint evidence issuance 5 -> forbidden

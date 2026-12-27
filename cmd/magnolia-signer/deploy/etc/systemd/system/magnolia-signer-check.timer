@@ -1,0 +1,8 @@
+[Unit]
+Description=Run magnolia-signer-check every minute
+
+[Timer]
+OnCalendar=minutely
+
+[Install]
+WantedBy=timers.target

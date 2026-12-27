@@ -1,0 +1,14 @@
+# Checkpoints are only signed if they are of the current head.
+checkpoint ca issuance 5 -> not-found
+update issuance=5 -> ok
+checkpoint ca issuance 5 -> ok
+checkpoint ca issuance 5~2 -> conflict
+checkpoint ca issuance 4 -> conflict
+checkpoint ca issuance 6 -> conflict
+checkpoint ca issuance 0 -> conflict
+update issuance=8 -> ok
+checkpoint ca issuance 5 -> conflict
+checkpoint ca issuance 8 -> ok
+restart
+checkpoint ca issuance 5 -> conflict
+checkpoint ca issuance 8 -> ok

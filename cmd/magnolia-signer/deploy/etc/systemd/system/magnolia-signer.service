@@ -1,0 +1,54 @@
+[Unit]
+Description=Magnolia signer
+BindsTo=magnolia-signer-lockdown.service
+After=magnolia-signer-lockdown.service
+# The state is on its own ZFS dataset.
+RequiresMountsFor=/var/lib/magnolia-signer
+After=zfs-mount.service
+AssertPathIsMountPoint=/var/lib/magnolia-signer
+StartLimitIntervalSec=0
+
+[Service]
+NetworkNamespacePath=/run/netns/card
+# SIGNER_ADDR
+EnvironmentFile=/etc/magnolia-signer/env
+# The disk that is left of a degraded mirror might be one that dropped out earlier,
+# with an old database.
+ExecStartPre=/usr/bin/grep -qx ONLINE /proc/spl/kstat/zfs/tank/state
+# The link is down until the lockdown succeeds, and the signer can't bring it up.
+ExecStartPre=+/usr/sbin/ip -n card link set card0 up
+ExecStart=/usr/local/bin/magnolia-signer serve -db /var/lib/magnolia-signer/signer.db -keys /etc/magnolia-signer/keys -if card0 -addr ${SIGNER_ADDR} -cert ${CREDENTIALS_DIRECTORY}/cert.pem -key ${CREDENTIALS_DIRECTORY}/key.pem -client-cert /etc/magnolia-signer/client.pem
+LoadCredential=cert.pem:/etc/magnolia-signer/cert.pem
+LoadCredential=key.pem:/etc/magnolia-signer/key.pem
+Restart=always
+RestartSec=1
+
+User=magnolia-signer
+# CAP_NET_RAW opens the packet socket.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_PACKET
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/magnolia-signer
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

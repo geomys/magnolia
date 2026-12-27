@@ -1,0 +1,18 @@
+[Unit]
+Description=Keep the kernel's IP code away from card0
+Requires=sys-subsystem-net-devices-card0.device
+After=sys-subsystem-net-devices-card0.device
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The card must be behind an IOMMU in strict mode. The type is DMA-FQ in lazy mode,
+# and there is no group without an IOMMU.
+ExecStartPre=/usr/bin/grep -qx DMA /sys/class/net/card0/device/iommu_group/type
+ExecStart=/usr/local/sbin/lockdown.sh card0 card
+# Hand the card back to the host, with its link down. Deleting the namespace would
+# do it too, but only some time later, and the next start needs the card.
+ExecStopPost=-/usr/sbin/ip -n card link set card0 netns 1
+ExecStopPost=-/usr/sbin/ip netns del card

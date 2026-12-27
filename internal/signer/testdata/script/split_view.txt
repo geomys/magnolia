@@ -1,0 +1,30 @@
+# Updates that would let a key sign a split view.
+update issuance=5 -> ok
+checkpoint ca issuance -> ok
+
+update issuance=8~3 -> inconsistent
+update issuance=8~0 -> inconsistent
+update issuance=5~4 -> inconsistent
+update issuance=5 bad-hash -> inconsistent
+
+# Going back to an earlier tree.
+update issuance=4 -> inconsistent
+update issuance=0 -> inconsistent
+
+# Pretending that the head is a different one.
+update issuance=0..8~0 -> conflict
+update issuance=3..8~3 -> conflict
+update issuance=8..8 -> conflict
+
+# Valid trees with an invalid proof.
+update issuance=8 no-proof -> inconsistent
+update issuance=8 bad-proof -> inconsistent
+update issuance=8 extra-proof -> inconsistent
+update issuance=5 extra-proof -> inconsistent
+update issuance=8 bad-hash -> inconsistent
+
+heads issuance=5
+update issuance=8~5 -> ok
+checkpoint ca issuance -> ok
+update issuance=9 -> inconsistent
+update issuance=9~5 -> ok

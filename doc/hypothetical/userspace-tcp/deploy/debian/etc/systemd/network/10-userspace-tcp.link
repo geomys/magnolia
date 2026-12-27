@@ -1,7 +1,0 @@
-# Give the card a fixed name, so nothing written for its default name applies.
-# udev reads this file even where systemd-networkd is not used.
-[Match]
-PermanentMACAddress=02:00:00:00:00:01
-
-[Link]
-Name=card0
