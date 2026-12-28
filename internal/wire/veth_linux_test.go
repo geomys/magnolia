@@ -27,7 +27,7 @@ func TestVeth(t *testing.T) {
 		vethServer(t)
 		return
 	}
-	for _, tool := range []string{"ip", "nft", "ethtool", "nsenter", "setpriv"} {
+	for _, tool := range []string{"ip", "tc", "nft", "ethtool", "nsenter", "setpriv"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not installed", tool)
 		}
@@ -109,11 +109,17 @@ func vethHost(t *testing.T) {
 	if inReceives(t, sh(t, "cat", "/proc/net/snmp")) == 0 {
 		t.Error("the host counted no packets either, so the check proves nothing")
 	}
-	// Remove the rule to prove the check above is able to fail.
+	// The nftables rule is enough without the tc filter.
+	sh(t, "nsenter", inCard("tc", "qdisc", "del", "dev", "eth0", "ingress")...)
+	get(t, c, "/blob", 1<<20)
+	if n := cardReceives(); n != 0 {
+		t.Errorf("kernel IP code saw %d packets from the card without the tc filter, want 0", n)
+	}
+	// Remove the rule too, to prove the checks above are able to fail.
 	sh(t, "nsenter", inCard("nft", "flush", "ruleset")...)
 	get(t, c, "/blob", 1<<20)
 	if cardReceives() == 0 {
-		t.Error("counter stayed at 0 without the drop rule, so the check proves nothing")
+		t.Error("counter stayed at 0 without the filter and the rule, so the checks prove nothing")
 	}
 
 	// The server stops if the interface goes down, since it can't bring it up.

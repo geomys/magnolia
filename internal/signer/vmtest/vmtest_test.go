@@ -549,11 +549,6 @@ func TestLockdown(t *testing.T) {
 	check(false, "ip netns exec card ip -o addr show card0 | grep inet")
 	check(true, receivedNothing)
 
-	// The rules of the host are separate.
-	check(true, "nft flush ruleset")
-	m.wait(t, tlsConfig)
-	check(true, receivedNothing)
-
 	// The signer restarts if the link goes down.
 	check(true, "ip -n card link set card0 down")
 	m.wait(t, tlsConfig)
@@ -563,7 +558,20 @@ func TestLockdown(t *testing.T) {
 	m.wait(t, tlsConfig)
 	check(true, receivedNothing)
 
-	// Without the rule, the check fails.
+	// The tc filter is enough without the nftables rule.
+	check(true, "ip netns exec card nft flush ruleset")
+	m.wait(t, tlsConfig)
+	check(true, receivedNothing)
+
+	// The nftables rule is enough without the tc filter, and is separate from the
+	// rules of the host.
+	check(true, "systemctl restart magnolia-signer-lockdown")
+	m.wait(t, tlsConfig)
+	check(true, "tc -n card qdisc del dev card0 ingress && nft flush ruleset")
+	m.wait(t, tlsConfig)
+	check(true, receivedNothing)
+
+	// Without both, the check fails.
 	check(true, "ip netns exec card nft flush ruleset")
 	m.wait(t, tlsConfig)
 	check(false, receivedNothing)

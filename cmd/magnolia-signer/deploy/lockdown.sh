@@ -18,6 +18,10 @@ in_namespace() {
 ip netns add "$namespace"
 ip link set "$interface" netns "$namespace"
 
+# The tc filter drops the packets without parsing them. The nftables rule comes after
+# it, and would drop any packet that the filter missed.
+in_namespace tc qdisc add dev "$interface" ingress
+in_namespace tc filter add dev "$interface" ingress protocol all matchall action drop
 in_namespace nft -f - <<EOF
 table netdev lockdown {
 	chain ingress {

@@ -38,8 +38,8 @@ func bind(fd int, ifname string) (net.HardwareAddr, error) {
 	if err := unix.SetsockoptInt(fd, unix.SOL_PACKET, unix.PACKET_IGNORE_OUTGOING, 1); err != nil {
 		return nil, os.NewSyscallError("setsockopt", err)
 	}
-	// Sockets for ETH_P_ALL get the frames before the nftables ingress hook,
-	// which drops them.
+	// Sockets for ETH_P_ALL get the frames before the tc and nftables ingress
+	// hooks, which drop them.
 	if err := unix.Bind(fd, &unix.SockaddrLinklayer{
 		Protocol: htons(unix.ETH_P_ALL), Ifindex: int(ifr.Uint32())}); err != nil {
 		return nil, os.NewSyscallError("bind", err)
