@@ -10,7 +10,8 @@ sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/
 apt-get update
 apt-get dist-upgrade -y
 apt-get install -y "linux-headers-$(dpkg --print-architecture)"
-apt-get install -y zfs-dkms zfsutils-linux nftables ethtool iproute2 procps openssl
+apt-get install -y -t trixie-backports zfs-dkms zfsutils-linux
+apt-get install -y nftables ethtool iproute2 procps openssl
 install magnolia-signer /usr/local/bin/
 install lockdown.sh check.sh /usr/local/sbin/
 cp -r etc/. /etc/

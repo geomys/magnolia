@@ -26,15 +26,20 @@ grep . /sys/class/net/CARD/device/iommu_group/devices/*/class
 
 ## 2. Packages
 
-Add `contrib` to the components in `/etc/apt/sources.list` or
-`/etc/apt/sources.list.d`. ZFS is in contrib, and builds its kernel module when it's
-installed.
+Add `contrib` to the components and `trixie-backports` to the suites in
+`/etc/apt/sources.list` or `/etc/apt/sources.list.d`. ZFS is in contrib, and builds its
+kernel module when it's installed.
+
+ZFS must be at least version 2.4.5, which is in backports. Older versions can lose a
+write that they reported as durable, if the power is cut after the pool runs out of
+space for the ZFS intent log ([#19481](https://github.com/openzfs/zfs/pull/19481)).
 
 ```sh
 apt update
 apt full-upgrade
 apt install linux-headers-$(dpkg --print-architecture)
-apt install zfs-dkms zfsutils-linux nftables ethtool iproute2 procps openssl
+apt install -t trixie-backports zfs-dkms zfsutils-linux
+apt install nftables ethtool iproute2 procps openssl
 ```
 
 ## 3. Files
