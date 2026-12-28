@@ -86,6 +86,7 @@ func runFaults(t *testing.T, first string, i int, second string, j int, seed uin
 			run("checkpoint ca issuance")
 			run("checkpoint evidence evidence")
 			run("subtree ca issuance 0 1")
+			run("crl ca crl")
 			if !w.broken && !w.disk.Off() {
 				return
 			}

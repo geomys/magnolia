@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,7 @@ func TestWireFormat(t *testing.T) {
 	w := newWorld(t, 0)
 	const h1 = "bjQLnP+zepicpUTmu3gKLHiQHT+zNzh2hRGjBhevoB0=" // of an empty entry
 	replacer := strings.NewReplacer("KEY", w.keys["ca"].id(), "HASH", h1)
+	crlPath := "/sign-crl?key=" + url.QueryEscape(w.keys["ca"].id())
 	for _, tt := range []struct {
 		path, req string
 		code      int
@@ -154,6 +156,9 @@ func TestWireFormat(t *testing.T) {
 		{"/sign-checkpoint", `{"key": "KEY", "origin": "a", "tree": {"size": 1, "hash": "HASH", "x": 1}}`, 400, ``},
 		{"/sign-subtree", `{"key": "KEY", "origin": "a", "tree": {"size": 1, "hash": "HASH"},
 			"start": 0, "end": 1, "hash": "HASH", "proof": []}`, 200, `{"signature":"`},
+		{crlPath, "\x30\x16\x02\x01\x01\x30\x00\x30\x00\x17\x0d261228000000Z", 200, `{"signature":"`},
+		{crlPath, "", 403, ``},
+		{crlPath, `{}`, 403, ``},
 		{"/sign-subtree", `{"key": "KEY", "origin": "a", "start": 0, "end": 1, "hash": "HASH", "proof": []}`, 409, ``},
 	} {
 		rec := httptest.NewRecorder()
@@ -199,9 +204,11 @@ func FuzzRequests(f *testing.F) {
 	}
 	add("/sign-subtree", signer.SignSubtreeRequest{Key: w.keys["ca"].id(), Origin: origin("issuance"),
 		Tree: w.hash("issuance", tree{5, noFork}), Start: 4, End: 5, Hash: hash, Proof: subtree})
+	crlPath := "/sign-crl?key=" + url.QueryEscape(w.keys["ca"].id())
+	f.Add(crlPath, crlMessages()["crl"])
 	f.Fuzz(func(t *testing.T, path string, body []byte) {
 		switch path {
-		case "/heads", "/update", "/sign-checkpoint", "/sign-subtree":
+		case "/heads", "/update", "/sign-checkpoint", "/sign-subtree", crlPath:
 		default:
 			return
 		}
@@ -213,12 +220,17 @@ func FuzzRequests(f *testing.F) {
 		if _, err := w.s.Heads(); err != nil {
 			t.Fatal(err)
 		}
+		if err := errors.Join(w.violations...); err != nil {
+			w.violations = nil
+			t.Error(err)
+		}
 	})
 }
 
 func TestInvalidRequests(t *testing.T) {
 	w := newWorld(t, 0)
 	const valid = `{"logs":[]}`
+	crl, crlPath := string(crlMessages()["crl"]), "/sign-crl?key="+url.QueryEscape(w.keys["ca"].id())
 	for _, tt := range []struct {
 		name, method, path, body string
 		status                   int
@@ -230,7 +242,13 @@ func TestInvalidRequests(t *testing.T) {
 		{"UnknownField", "POST", "/update", `{"logs":[],"x":1}`, 400},
 		{"DuplicateField", "POST", "/update", `{"logs":[],"logs":[]}`, 400},
 		{"TrailingData", "POST", "/update", valid + "{}", 400},
-		{"TooLarge", "POST", "/update", valid + strings.Repeat(" ", 1<<20), 400},
+		{"TooLarge", "POST", "/update", valid + strings.Repeat(" ", 64<<20), 400},
+		{"CRLTooLarge", "POST", crlPath, strings.Repeat(" ", 64<<20+1), 400},
+		{"CRLWithoutKey", "POST", "/sign-crl", crl, 400},
+		{"CRLWithTwoKeys", "POST", crlPath + "&key=x", crl, 400},
+		{"CRLUnknownParameter", "POST", crlPath + "&x=1", crl, 400},
+		{"CRLInvalidQuery", "POST", crlPath + "&%zz", crl, 400},
+		{"CRLValid", "POST", crlPath, crl, 200},
 		{"InvalidUTF8", "POST", "/update", "{\"logs\":[{\"origin\":\"\xff\"}]}", 400},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -345,15 +363,19 @@ func TestConcurrentClients(t *testing.T) {
 			}
 		}
 		var wg sync.WaitGroup
-		var errs, signErrs [clients]error
+		var errs, signErrs, crlErrs [clients]error
 		for i := range clients {
 			wg.Go(func() {
 				errs[i] = c.Update(t.Context(), updates[i])
 				u := updates[i][i%2]
 				_, signErrs[i] = c.SignCheckpoint(t.Context(), w.keys["ca"].id(), u.Origin, tlog.Tree(u.Tree))
+				_, crlErrs[i] = c.SignCRL(t.Context(), w.keys["ca"].id(), crlMessages()["crl"])
 			})
 		}
 		wg.Wait()
+		if err := errors.Join(crlErrs[:]...); err != nil {
+			t.Errorf("couldn't sign a CRL: %v", err)
+		}
 		winner := -1
 		for i, err := range errs {
 			switch {

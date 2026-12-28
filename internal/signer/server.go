@@ -1,22 +1,26 @@
 package signer
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"filippo.io/torchwood"
 	"golang.org/x/mod/sumdb/tlog"
 )
 
-// maxRequestSize is enough to update hundreds of logs at once. A proof has at
-// most 64 hashes, for less than 4 KiB of JSON.
-const maxRequestSize = 1 << 20
+// maxRequestSize is enough to sign a CRL with a million certificates, in case the
+// CA has to revoke all the certificates of a shard. Each one takes about 40 bytes.
+const maxRequestSize = 64 << 20
 
 // HeadsRequest is the body of POST /heads. See [Signer.Heads].
 type HeadsRequest struct{}
@@ -60,14 +64,31 @@ type SignSubtreeResponse struct {
 	Signature []byte `json:"signature"`
 }
 
+// SignCRLRequest is POST /sign-crl?key=Key, with TBS as the body. See
+// [Signer.SignCRL].
+type SignCRLRequest struct {
+	Key string
+	TBS []byte
+}
+
+// LogValue replaces the CRL, which can be very large, with its hash.
+func (r SignCRLRequest) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("key", r.Key), slog.Int("size", len(r.TBS)),
+		slog.String("sha256", fmt.Sprintf("%x", sha256.Sum256(r.TBS))))
+}
+
+type SignCRLResponse struct {
+	Signature []byte `json:"signature"`
+}
+
 // Handler returns the HTTP API of the signer.
 //
-// All the requests are POSTs with a JSON body. The errors are plain text, with
-// status 403 for [ErrForbidden], 404 for [ErrNotFound], 409 for [ErrConflict],
-// and 422 for [ErrInconsistent].
+// All the requests are POSTs. The body is JSON, except in a [SignCRLRequest]. The
+// errors are plain text, with status 403 for [ErrForbidden], 404 for
+// [ErrNotFound], 409 for [ErrConflict], and 422 for [ErrInconsistent].
 func (s *Signer) Handler(log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("POST /heads", handler(log, func(HeadsRequest) (HeadsResponse, error) {
+	mux.Handle("POST /heads", handler(log, readJSON, func(HeadsRequest) (HeadsResponse, error) {
 		heads, err := s.Heads()
 		resp := HeadsResponse{make(map[string]Tree)}
 		for origin, head := range heads {
@@ -75,25 +96,47 @@ func (s *Signer) Handler(log *slog.Logger) http.Handler {
 		}
 		return resp, err
 	}))
-	mux.Handle("POST /update", handler(log, func(r UpdateRequest) (UpdateResponse, error) {
+	mux.Handle("POST /update", handler(log, readJSON, func(r UpdateRequest) (UpdateResponse, error) {
 		return UpdateResponse{}, s.Update(r.Logs)
 	}))
-	mux.Handle("POST /sign-checkpoint", handler(log, func(r SignCheckpointRequest) (SignCheckpointResponse, error) {
+	mux.Handle("POST /sign-checkpoint", handler(log, readJSON, func(r SignCheckpointRequest) (SignCheckpointResponse, error) {
 		sig, err := s.SignCheckpoint(r.Key, r.Origin, tlog.Tree(r.Tree))
 		return SignCheckpointResponse{sig}, err
 	}))
-	mux.Handle("POST /sign-subtree", handler(log, func(r SignSubtreeRequest) (SignSubtreeResponse, error) {
+	mux.Handle("POST /sign-subtree", handler(log, readJSON, func(r SignSubtreeRequest) (SignSubtreeResponse, error) {
 		sig, err := s.SignSubtree(r.Key, r.Origin, tlog.Tree(r.Tree), r.Start, r.End, r.Hash, r.Proof)
 		return SignSubtreeResponse{sig}, err
+	}))
+	mux.Handle("POST /sign-crl", handler(log, readSignCRLRequest, func(r SignCRLRequest) (SignCRLResponse, error) {
+		sig, err := s.SignCRL(r.Key, r.TBS)
+		return SignCRLResponse{sig}, err
 	}))
 	return mux
 }
 
-func handler[Req, Resp any](log *slog.Logger, f func(Req) (Resp, error)) http.Handler {
+func readJSON[Req any](r *http.Request) (req Req, err error) {
+	err = json.UnmarshalRead(r.Body, &req, json.RejectUnknownMembers(true))
+	return req, err
+}
+
+func readSignCRLRequest(r *http.Request) (req SignCRLRequest, err error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return req, err
+	}
+	if len(query) != 1 || len(query["key"]) != 1 {
+		return req, errors.New("the only query parameter must be key")
+	}
+	req.Key = query.Get("key")
+	req.TBS, err = io.ReadAll(r.Body)
+	return req, err
+}
+
+func handler[Req, Resp any](log *slog.Logger, read func(*http.Request) (Req, error), f func(Req) (Resp, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req Req
-		body := http.MaxBytesReader(w, r.Body, maxRequestSize)
-		if err := json.UnmarshalRead(body, &req, json.RejectUnknownMembers(true)); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestSize)
+		req, err := read(r)
+		if err != nil {
 			log.Warn("invalid request", "path", r.URL.Path, "err", err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

@@ -90,7 +90,7 @@ runuser -u magnolia-signer -- magnolia-signer create -db /var/lib/magnolia-signe
 ## 5. Keys and configuration
 
 Create each signing key, for the log with the given origin. This prints its public
-key.
+key. Add `-crl` for the key of the CA, which also signs CRLs.
 
 ```sh
 cd /etc/magnolia-signer

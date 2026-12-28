@@ -104,6 +104,7 @@ type hsmKey struct {
 	w    *world
 	name string
 	log  string // the only log it can sign, or empty for any
+	crl  bool   // whether it can sign CRLs
 }
 
 func (k *hsmKey) id() string {
@@ -160,7 +161,8 @@ type world struct {
 }
 
 // newWorld returns a world with no logs, and with the keys ca, evidence, and
-// ed25519. The evidence key can only sign the evidence log.
+// ed25519. The evidence key can only sign the evidence log. Only the ca
+// key can sign CRLs.
 func newWorld(t testing.TB, seed uint64) *world {
 	w := &world{
 		t: t, disk: simdisk.New(seed),
@@ -176,7 +178,7 @@ func newWorld(t testing.TB, seed uint64) *world {
 		t.Fatal(err)
 	}
 	for i, name := range []string{"ca", "evidence", "ed25519"} {
-		key := &hsmKey{w: w, name: "example.com/" + name}
+		key := &hsmKey{w: w, name: "example.com/" + name, crl: name == "ca"}
 		seed := bytes.Repeat([]byte{byte(i)}, 32)
 		if name == "ed25519" {
 			key.Signer = ed25519.NewKeyFromSeed(seed)
@@ -243,7 +245,11 @@ func (w *world) start() error {
 		if log := w.keys[name].log; log != "" {
 			o = origin(log)
 		}
-		keys = append(keys, signer.Key{CosignatureSigner: k, Origin: o})
+		var crlSigner crypto.Signer
+		if w.keys[name].crl {
+			crlSigner = w.keys[name]
+		}
+		keys = append(keys, signer.Key{CosignatureSigner: k, Origin: o, CRLSigner: crlSigner})
 	}
 	s, err := signer.Open(w.disk.Path("signer.db"), keys)
 	if err != nil {
@@ -296,6 +302,9 @@ func (w *world) checkHeads() error {
 //   - all the trees ever signed for the same log are consistent;
 //   - if the power was cut now, the signed tree would be the head.
 func (w *world) checkSigned(k *hsmKey, msg []byte) error {
+	if bytes.HasPrefix(msg, []byte{0x30}) { // a SEQUENCE
+		return w.checkSignedCRL(k, msg)
+	}
 	m, err := parseMessage(msg)
 	if err != nil {
 		return err
@@ -407,6 +416,10 @@ func (w *world) post(path string, req, resp any) string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	return w.postBytes(path, body, resp)
+}
+
+func (w *world) postBytes(path string, body []byte, resp any) string {
 	r := httptest.NewRequest("POST", path, bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	w.http.ServeHTTP(rec, r)

@@ -25,6 +25,12 @@
 // sign them, so there are no signatures to discard if the transaction fails, or
 // if the machine loses power. The client can ask for the signatures again.
 //
+// # CRLs
+//
+// A CA signs its CRLs with the key that signs its logs. [Signer.SignCRL] checks
+// that a message is a CRL, so that it can't be mistaken for a tree or a
+// certificate. The signer has no opinion on the contents of the CRL.
+//
 // # Durability
 //
 // The security of the signer depends on its database never going back to an
@@ -36,8 +42,9 @@
 // # Protocol
 //
 // [Signer.Serve] serves the methods of [Signer] over HTTPS, and [Client] calls
-// them. Each request is a POST with a JSON body, such as [UpdateRequest]. The two
-// sides pin each other's TLS certificate.
+// them. Each request is a POST with a JSON body, such as [UpdateRequest]. Only a
+// [SignCRLRequest] has a DER-encoded TBSCertList as its body. The two sides pin
+// each other's TLS certificate.
 //
 // Unknown fields are errors, so a new field can relax a check without the risk
 // that an older signer ignores it.
@@ -61,12 +68,15 @@
 package signer
 
 import (
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sync"
 
 	"filippo.io/torchwood"
+	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/crypto/cryptobyte/asn1"
 	"golang.org/x/mod/sumdb/tlog"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
@@ -76,8 +86,9 @@ var (
 	// ErrNotFound means that the log or key doesn't exist.
 	ErrNotFound = errors.New("not found")
 
-	// ErrForbidden means that the key can't sign the log. See [Key].
-	ErrForbidden = errors.New("the key can't sign this log")
+	// ErrForbidden means that the key can't sign the log, or the message. See
+	// [Key].
+	ErrForbidden = errors.New("the key can't sign this")
 
 	// ErrConflict means that a request is not relative to the current head of
 	// the log.
@@ -99,12 +110,16 @@ type Signer struct {
 	failed error // first error returned by conn
 }
 
-// A Key signs a single log, or any log in the database.
+// A Key signs a single log, or any log in the database. It might also sign CRLs.
 type Key struct {
 	*torchwood.CosignatureSigner
 
 	// Origin is the origin of the log, or [AnyOrigin].
 	Origin string
+
+	// CRLSigner is the private key of the CosignatureSigner. It is nil if the
+	// key can't sign CRLs.
+	CRLSigner crypto.Signer
 }
 
 // AnyOrigin is the Origin of a [Key] that can sign any log.
@@ -230,11 +245,19 @@ func (s *Signer) Close() error {
 	return s.conn.Close()
 }
 
+// checkFailed returns an error if the database returned one. s.mu must be held.
+func (s *Signer) checkFailed() error {
+	if s.failed != nil {
+		return fmt.Errorf("signer stopped after a database error: %w", s.failed)
+	}
+	return nil
+}
+
 // exec executes a query. All accesses to the database go through exec, which
 // does nothing after the first error. s.mu must be held.
 func (s *Signer) exec(query string, row func(*sqlite.Stmt) error, args ...any) error {
-	if s.failed != nil {
-		return fmt.Errorf("signer stopped after a database error: %w", s.failed)
+	if err := s.checkFailed(); err != nil {
+		return err
 	}
 	s.failed = sqlitex.Execute(s.conn, query, &sqlitex.ExecOptions{Args: args, ResultFunc: row})
 	return s.failed
@@ -420,4 +443,51 @@ func (s *Signer) SignSubtree(key, origin string, tree tlog.Tree, start, end int6
 		return nil, fmt.Errorf("couldn't sign subtree: %w", err)
 	}
 	return sig, nil
+}
+
+// SignCRL returns the signature of a CRL. tbs is the DER encoding of its
+// TBSCertList. If the key can't sign CRLs, or if tbs is something else, SignCRL
+// returns [ErrForbidden].
+func (s *Signer) SignCRL(key string, tbs []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkFailed(); err != nil {
+		return nil, err
+	}
+	k, ok := s.keys[key]
+	if !ok {
+		return nil, fmt.Errorf("key %q: %w", key, ErrNotFound)
+	}
+	if k.CRLSigner == nil {
+		return nil, fmt.Errorf("key %q, CRL: %w", key, ErrForbidden)
+	}
+	if !isCRL(tbs) {
+		return nil, fmt.Errorf("key %q, not a CRL: %w", key, ErrForbidden)
+	}
+	sig, err := k.CRLSigner.Sign(nil, tbs, crypto.Hash(0))
+	if err != nil {
+		return nil, fmt.Errorf("couldn't sign CRL: %w", err)
+	}
+	return sig, nil
+}
+
+// isCRL returns whether tbs starts like the TBSCertList of a v2 CRL. No other
+// message that the key could sign has the same start.
+//
+//   - A cosigned message starts with a text label, not with a SEQUENCE.
+//   - In a v3 TBSCertificate, and in an OCSP ResponseData, the first field is not
+//     an INTEGER.
+//   - In a v1 TBSCertificate, the first field is the serial number, which could be
+//     the same INTEGER as the version of a CRL. But the fourth field is the
+//     validity, which is a SEQUENCE.
+func isCRL(tbs []byte) bool {
+	var crl, thisUpdate cryptobyte.String
+	var version int64
+	var tag asn1.Tag
+	s := cryptobyte.String(tbs)
+	return s.ReadASN1(&crl, asn1.SEQUENCE) && s.Empty() &&
+		crl.ReadASN1Integer(&version) && version == 1 && // v2
+		crl.SkipASN1(asn1.SEQUENCE) && // signature
+		crl.SkipASN1(asn1.SEQUENCE) && // issuer
+		crl.ReadAnyASN1(&thisUpdate, &tag) && (tag == asn1.UTCTime || tag == asn1.GeneralizedTime)
 }

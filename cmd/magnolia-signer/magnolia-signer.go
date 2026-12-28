@@ -1,6 +1,6 @@
 // Command magnolia-signer is the service in front of the HSM. It signs the
 // checkpoints and subtrees of the logs, and never signs a split view, even if an
-// attacker controls the CA. See the [signer] package for how.
+// attacker controls the CA. It also signs CRLs. See the [signer] package for how.
 //
 // It runs on its own machine. The HSM is only connected to that machine, and the
 // CA can only reach the HSM through magnolia-signer.
@@ -9,14 +9,14 @@
 //
 //	magnolia-signer create -db signer.db
 //	magnolia-signer create-key -name oid/1.3.6.1.4.1.66252.1 \
-//		-origin oid/1.3.6.1.4.1.66252.1.0.1 -out keys/ca.pem
+//		-origin oid/1.3.6.1.4.1.66252.1.0.1 -crl -out keys/ca.pem
 //	magnolia-signer serve -db signer.db -keys keys -if card0 -addr 192.0.2.10/24 \
 //		-cert cert.pem -key key.pem -client-cert client.pem
 //
 // Each key can only sign the log with the given origin, so an attacker who controls
 // the CA can't use it to start another log. A key made with -any-origin can sign
-// any log in the database. The keys must only ever be used with one database. The
-// key files stand in for the HSM.
+// any log in the database. Only a key made with -crl can sign CRLs. The keys must
+// only ever be used with one database. The key files stand in for the HSM.
 //
 // See deploy/RUNBOOK.md for how to set up the machine.
 //
@@ -85,6 +85,7 @@ func createKey(flags *flag.FlagSet) error {
 	name := flags.String("name", "", "cosigner name")
 	origin := flags.String("origin", "", "origin of the only log that the key can sign")
 	anyOrigin := flags.Bool("any-origin", false, "let the key sign any log, instead of -origin")
+	crl := flags.Bool("crl", false, "let the key also sign CRLs")
 	out := flags.String("out", "", "path of the key file to create")
 	flags.Parse(os.Args[2:])
 	if (*origin != "") == *anyOrigin {
@@ -93,7 +94,7 @@ func createKey(flags *flag.FlagSet) error {
 	if *anyOrigin {
 		*origin = signer.AnyOrigin
 	}
-	v, err := generateKey(*out, *name, *origin)
+	v, err := generateKey(*out, *name, *origin, *crl)
 	if err != nil {
 		return err
 	}

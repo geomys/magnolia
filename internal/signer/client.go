@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"filippo.io/torchwood"
@@ -68,11 +69,23 @@ func (c *Client) SignSubtree(ctx context.Context, key, origin string, tree tlog.
 	return resp.Signature, err
 }
 
+// SignCRL signs a CRL. tbs is the DER encoding of its TBSCertList. See
+// [Signer.SignCRL].
+func (c *Client) SignCRL(ctx context.Context, key string, tbs []byte) ([]byte, error) {
+	var resp SignCRLResponse
+	err := c.postBytes(ctx, "/sign-crl?key="+url.QueryEscape(key), tbs, &resp)
+	return resp.Signature, err
+}
+
 func (c *Client) post(ctx context.Context, path string, req, resp any) error {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
+	return c.postBytes(ctx, path, body, resp)
+}
+
+func (c *Client) postBytes(ctx context.Context, path string, body []byte, resp any) error {
 	r, err := http.NewRequestWithContext(ctx, "POST", c.url+path, bytes.NewReader(body))
 	if err != nil {
 		return err

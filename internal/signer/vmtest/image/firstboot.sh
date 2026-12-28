@@ -13,7 +13,7 @@ create_key() {
 	vkey=$(magnolia-signer create-key -name "signer.test/$name" -out "keys/$name.pem" "$@")
 	echo "SIGNER vkey $vkey"
 }
-create_key issuance -origin example.com/issuance
+create_key issuance -origin example.com/issuance -crl
 create_key evidence -origin example.com/evidence
 create_key mirror -any-origin
 chown magnolia-signer keys/*.pem

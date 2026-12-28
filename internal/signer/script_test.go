@@ -28,7 +28,7 @@ var emptyHash = tlog.Hash(sha256.Sum256(nil))
 //
 // Each line is a step, and # starts a comment. The keys are ca and evidence,
 // which are ML-DSA-44, and ed25519. The evidence key can only sign the evidence
-// log. The logs can have any name.
+// log, and only the ca key can sign CRLs. The logs can have any name.
 //
 // A tree is written as its size, optionally followed by ~N if its entries
 // starting at index N are different from those of the main version of the log.
@@ -39,6 +39,7 @@ var emptyHash = tlog.Hash(sha256.Sum256(nil))
 //	update LOG=[OLD..]TREE... [MODIFIER] -> RESULT
 //	checkpoint KEY LOG [TREE] -> RESULT
 //	subtree KEY LOG START END [of=TREE] [~FORK] [MODIFIER] -> RESULT
+//	crl KEY MESSAGE -> RESULT
 //	heads [LOG=TREE...]
 //
 // OLD defaults to the size of the head. The result is ok, conflict,
@@ -47,6 +48,8 @@ var emptyHash = tlog.Hash(sha256.Sum256(nil))
 //
 // TREE defaults to the head. With ~FORK, the request has the head, but the
 // subtree and the proof are from a fork of it.
+//
+// MESSAGE is one of [crlMessages]. Not all of them are CRLs.
 //
 // # Faults
 //
@@ -146,6 +149,8 @@ func (w *world) run(name string, args []string) (result string, err error) {
 		result, expected, err = w.checkpoint(args)
 	case "subtree":
 		result, expected, err = w.subtree(args)
+	case "crl":
+		result, expected, err = w.signCRL(args)
 	case "heads":
 		return "", w.checkHeadsAre(args)
 	default:
@@ -594,6 +599,9 @@ func (w *world) randomStep(r *rand.Rand) string {
 		return fmt.Sprintf("power-cut %d", oneOfInt(r, 0, 1, r.Uint64()))
 	case n < 86:
 		return "fail hsm"
+	case n < 89:
+		return "crl " + oneOf("ca", "ca", "ca", "evidence", "ed25519") + " " +
+			oneOf(slices.Sorted(maps.Keys(crlMessages()))...)
 	default:
 		if w.fault != "" {
 			return "checkpoint ca " + log

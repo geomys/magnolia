@@ -1,0 +1,34 @@
+# CRLs can be signed at any time, even if there are no logs.
+crl ca crl -> ok
+crl ca crl-revoked -> ok
+crl ca crl-2050 -> ok
+update issuance=5 -> ok
+crl ca crl -> ok
+
+# Only a key for CRLs can sign them.
+crl evidence crl -> forbidden
+crl ed25519 crl -> forbidden
+
+# Nothing else can be signed as a CRL.
+crl ca certificate -> forbidden
+crl ca v1-certificate -> forbidden
+crl ca csr -> forbidden
+crl ca ocsp -> forbidden
+crl ca subtree -> forbidden
+crl ca checkpoint -> forbidden
+crl ca v1-crl -> forbidden
+crl ca signed-crl -> forbidden
+crl ca trailing-data -> forbidden
+crl ca empty -> forbidden
+
+# An HSM error doesn't stop the signer.
+fail hsm
+crl ca crl -> error
+crl ca crl -> ok
+
+# A database error does.
+fail 3 sync journal
+update issuance=8 -> error
+crl ca crl -> error
+restart
+crl ca crl -> ok

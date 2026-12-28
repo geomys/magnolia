@@ -14,6 +14,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -400,6 +401,24 @@ func checkRecovered(t *testing.T, m *machine, keys []*torchwood.CosignatureVerif
 		checkpoint(t, m, keys[i], h, size)
 		// The mirror key was made with -any-origin.
 		checkpoint(t, m, keys[2], h, size)
+	}
+	// The issuance key was made with -crl, and the evidence key without. This is
+	// the start of a TBSCertList, with an empty signature algorithm and issuer. It
+	// is followed by as much data as a million certificates.
+	crl := binary.BigEndian.AppendUint32([]byte{0x30, 0x84}, 22+40_000_000)
+	crl = append(crl, "\x02\x01\x01\x30\x00\x30\x00\x17\x0d261228000000Z"...)
+	crl = append(crl, make([]byte, 40_000_000)...)
+	start := time.Now()
+	sig, err := m.client.SignCRL(t.Context(), signer.KeyID(keys[0]), crl)
+	if err != nil {
+		t.Fatalf("signing a CRL: %v\n%s", err, m.log())
+	}
+	t.Logf("signed a CRL of %d bytes in %v", len(crl), time.Since(start))
+	if err := mldsa.Verify(keys[0].PublicKey().(*mldsa.PublicKey), crl, sig, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := m.client.SignCRL(t.Context(), signer.KeyID(keys[1]), crl); !errors.Is(err, signer.ErrForbidden) {
+		t.Errorf("signing a CRL with the evidence key: got %v, want ErrForbidden", err)
 	}
 	return size
 }

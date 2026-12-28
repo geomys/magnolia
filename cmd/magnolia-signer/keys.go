@@ -16,10 +16,10 @@ import (
 )
 
 // A key file is a PKCS #8 private key in PEM format, with a Name header, and an
-// Origin header for [signer.Key].
+// Origin header for [signer.Key]. If the key can sign CRLs, the CRL header is yes.
 
 // generateKey creates a key file, and returns the verifier of the key.
-func generateKey(path, name, origin string) (*torchwood.CosignatureVerifier, error) {
+func generateKey(path, name, origin string, crl bool) (*torchwood.CosignatureVerifier, error) {
 	k, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		return nil, err
@@ -32,8 +32,11 @@ func generateKey(path, name, origin string) (*torchwood.CosignatureVerifier, err
 	if err != nil {
 		return nil, err
 	}
-	b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der,
-		Headers: map[string]string{"Name": name, "Origin": origin}})
+	headers := map[string]string{"Name": name, "Origin": origin}
+	if crl {
+		headers["CRL"] = "yes"
+	}
+	b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der, Headers: headers})
 	return v, durable.CreateFile(path, b, 0o600)
 }
 
@@ -69,8 +72,12 @@ func readKeys(dir string) ([]signer.Key, error) {
 		if origin == "" {
 			return nil, fmt.Errorf("%s: no Origin header", path)
 		}
-		slog.Info("loaded key", "id", signer.KeyID(key.Verifier()), "origin", origin, "vkey", key.Verifier())
-		keys = append(keys, signer.Key{CosignatureSigner: key, Origin: origin})
+		var crlSigner crypto.Signer
+		if block.Headers["CRL"] == "yes" {
+			crlSigner = k
+		}
+		slog.Info("loaded key", "id", signer.KeyID(key.Verifier()), "origin", origin, "crl", crlSigner != nil, "vkey", key.Verifier())
+		keys = append(keys, signer.Key{CosignatureSigner: key, Origin: origin, CRLSigner: crlSigner})
 	}
 	return keys, nil
 }
